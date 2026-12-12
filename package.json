@@ -1,0 +1,14 @@
+{
+  "name": "personaltrack",
+  "version": "1.0.0",
+  "description": "PersonalTrack Life OS — Health, Hair, Cashflow, Web Career, and Partner Hub in one place",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "open": "node server.js --open",
+    "test": "node tests/smoke.test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

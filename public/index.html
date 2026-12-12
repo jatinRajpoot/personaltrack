@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PersonalTrack</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Auth / First-time Setup Gate -->
+  <div class="auth-gate hidden" id="authGate">
+    <div class="auth-card" id="authCard">
+      <!-- Rendered by app.js -->
+    </div>
+  </div>
+
+  <!-- Main Studio App -->
+  <div class="studio-shell hidden" id="appShell">
+    <header class="top-nav">
+      <div class="top-nav-inner">
+        <div class="nav-left-group">
+          <a href="#today" class="brand" id="brandHome" aria-label="PersonalTrack home">
+            <span class="brand-glyph" aria-hidden="true"></span>
+            <span class="brand-name">PersonalTrack</span>
+          </a>
+
+          <!-- Viewing Person Switcher -->
+          <div class="member-switch" id="memberSwitch" role="group" aria-label="Active space">
+            <button class="member-btn active" data-member="me" id="memberBtnMe">Jatin</button>
+            <button class="member-btn" data-member="her" id="memberBtnHer">Partner</button>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" id="navList" aria-label="Primary sections">
+          <button class="nav-tab active" data-view="today">Today</button>
+          <button class="nav-tab" data-view="schedules">Schedules</button>
+          <button class="nav-tab" data-view="health">Health</button>
+          <button class="nav-tab" data-view="cashflow">Forms &amp; loans <span class="tab-count" id="badgeCashflow">0</span></button>
+          <button class="nav-tab" data-view="career">Web work <span class="tab-count" id="badgeCareer">0</span></button>
+          <button class="nav-tab" data-view="partner">Partner <span class="tab-count" id="badgePartner">0</span></button>
+          <button class="nav-tab" data-view="autopilot">Autopilot <span class="tab-dot" id="badgeAutopilotDot" aria-label="Autopilot active"></span></button>
+          <button class="nav-tab" data-view="wealth">Overview</button>
+        </nav>
+
+        <div class="nav-utilities">
+          <span class="sync-indicator" id="syncStatus" title="Storage status">
+            <span class="sync-dot"></span>
+            <span id="syncText">Saved</span>
+          </span>
+          <button class="util-btn icon-only" id="themeToggleBtn" aria-label="Switch color theme" title="Switch color theme">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+          <button class="btn-accent" id="quickAddBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>New</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Quiet indicator when editing the other person's space -->
+    <div class="viewing-other-bar hidden" id="viewingOtherBar">
+      <div class="viewing-other-inner">
+        <span id="viewingOtherText">Viewing Partner’s space. Edits save directly to their schedule.</span>
+        <button class="btn-outline btn-sm" id="backToMineBtn">Back to mine</button>
+      </div>
+    </div>
+
+    <main class="workspace" id="viewContainer">
+      <!-- Views rendered dynamically by app.js -->
+    </main>
+  </div>
+
+  <!-- Modal -->
+  <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-sheet" id="modalCard">
+      <div class="modal-head">
+        <h2 id="modalTitle">Add item</h2>
+        <button class="util-btn icon-only" id="closeModalBtn" aria-label="Close dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast stack -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <!-- Hidden file input for JSON import -->
+  <input type="file" id="importFileInput" accept="application/json" class="hidden" />
+
+  <script src="store.js"></script>
+  <script src="autopilot.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

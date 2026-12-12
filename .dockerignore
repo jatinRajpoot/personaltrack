@@ -1,0 +1,8 @@
+.git
+.gitignore
+data
+tests
+*.bat
+*.vbs
+README.md
+LIFE_SYSTEM_GUIDE.md
