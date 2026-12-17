@@ -1,0 +1,87 @@
+name: CI/CD — Test & Deploy to Cloud Run
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personaltrack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test & Docker Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run smoke & integration test suite
+        run: npm test
+
+      - name: Verify Docker container builds cleanly
+        run: docker build -t personaltrack:ci .
+
+  deploy:
+    name: Deploy to Google Cloud Run
+    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    env:
+      HAS_GCP_KEY: ${{ secrets.GCP_SA_KEY != '' }}
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ secrets.GCP_REGION || 'asia-south1' }}
+      CLOUD_RUN_SERVICE: ${{ secrets.CLOUD_RUN_SERVICE || 'personaltrack' }}
+    steps:
+      - name: Skip deploy if fork has no GCP secrets configured
+        if: env.HAS_GCP_KEY != 'true'
+        run: echo "GCP_SA_KEY secret not set — skipping Cloud Run deployment."
+
+      - name: Checkout repository
+        if: env.HAS_GCP_KEY == 'true'
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        if: env.HAS_GCP_KEY == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Google Cloud SDK
+        if: env.HAS_GCP_KEY == 'true'
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: Deploy container to Cloud Run
+        if: env.HAS_GCP_KEY == 'true'
+        run: |
+          gcloud run deploy "$CLOUD_RUN_SERVICE" \
+            --source . \
+            --project "$GCP_PROJECT_ID" \
+            --region "$GCP_REGION" \
+            --allow-unauthenticated \
+            --max-instances 1 \
+            --memory 256Mi
+
+      - name: Verify live health endpoint
+        if: env.HAS_GCP_KEY == 'true'
+        run: |
+          URL=$(gcloud run services describe "$CLOUD_RUN_SERVICE" \
+            --project "$GCP_PROJECT_ID" \
+            --region "$GCP_REGION" \
+            --format="value(status.url)")
+          echo "Deployed URL: $URL"
+          curl --fail --silent --show-error "$URL/api/health"
+          echo ""
