@@ -24,6 +24,7 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
@@ -190,9 +191,11 @@ function createServer(options = {}) {
   let lastAutopilotTick = null;
   let schedulerInterval = null;
   let cachedAuth = null;
+  let cachedAuthAt = 0;
 
-  async function loadAuthRecord() {
-    if (cachedAuth) return cachedAuth;
+  async function loadAuthRecord(forceFresh = false) {
+    // Keep cache short (5s) so multi-instance or fresh setups never serve stale auth state
+    if (!forceFresh && cachedAuth && Date.now() - cachedAuthAt < 5000) return cachedAuth;
     let rec = await storage.readJson(AUTH_OBJECT);
     if (!rec) {
       rec = auth.createDefaultAuthRecord();
@@ -202,11 +205,13 @@ function createServer(options = {}) {
       await storage.writeJson(AUTH_OBJECT, rec);
     }
     cachedAuth = rec;
+    cachedAuthAt = Date.now();
     return rec;
   }
 
   async function saveAuthRecord(rec) {
     cachedAuth = rec;
+    cachedAuthAt = Date.now();
     await storage.writeJson(AUTH_OBJECT, rec);
   }
 
@@ -327,7 +332,7 @@ function createServer(options = {}) {
       }
 
       if (urlPath === '/api/auth/setup' && method === 'POST') {
-        const authRec = await loadAuthRecord();
+        const authRec = await loadAuthRecord(true);
         if (authRec.configured) {
           return sendJson(res, 409, { ok: false, error: 'Workspace accounts are already set up. Please sign in.' });
         }

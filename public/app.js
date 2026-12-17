@@ -5,15 +5,19 @@
   const AP = window.PersonalTrackAutopilot;
 
   let state = AP.ensureAutopilotState(S.createStarterState());
-  let currentView = 'today';
+  let currentView = 'today'; // 'today' | 'work' | 'together' | 'autopilot'
   let serverAvailable = false;
   let authState = { configured: false, authenticated: false, user: null, accounts: [] };
-  let activeMember = 'me'; // 'me' | 'her'
+  let activeMember = 'me';
   let lastKnownRevision = 0;
-  let autopilotStatus = { schedulerRunning: false, autostartInstalled: false, mode: 'local' };
-  let saveTimer = null;
-  let isSaving = false;
-  let cashflowFilter = 'all';
+  let autopilotStatus = { schedulerRunning: false, mode: 'local' };
+
+  // Bulletproof sequential save queue (never drops rapid clicks)
+  let saveDebounce = null;
+  let saveInFlight = false;
+  let saveQueued = false;
+
+  let cashflowFilter = 'active';
   let partnerOwnerFilter = 'all';
 
   const timer = {
@@ -36,7 +40,7 @@
   const importFileInput = document.getElementById('importFileInput');
 
   const ICON_CHECK =
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
   const ICON_SUN =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
   const ICON_MOON =
@@ -65,11 +69,18 @@
     return S.getMember(state, activeMember);
   }
 
+  function greetingForClock() {
+    const mins = S.getClockMinutes(new Date(), tz());
+    if (mins < 720) return 'Good morning';
+    if (mins < 1020) return 'Good afternoon';
+    return 'Good evening';
+  }
+
   function formatFullDate(date = new Date()) {
     return date.toLocaleDateString(undefined, {
       timeZone: tz(),
       weekday: 'long',
-      month: 'long',
+      month: 'short',
       day: 'numeric',
     });
   }
@@ -96,12 +107,12 @@
         const gain = ctx.createGain();
         osc.type = 'sine';
         osc.frequency.value = freq;
-        gain.gain.setValueAtTime(0.06, ctx.currentTime + idx * 0.16);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.16 + 0.35);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime + idx * 0.15);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.15 + 0.35);
         osc.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + idx * 0.16);
-        osc.stop(ctx.currentTime + idx * 0.16 + 0.36);
+        osc.start(ctx.currentTime + idx * 0.15);
+        osc.stop(ctx.currentTime + idx * 0.15 + 0.36);
       });
     } catch {
       // Ignore audio errors
@@ -112,76 +123,86 @@
     const delta = Number(amount) || 0;
     if (!delta) return;
     const member = S.getMember(state, memberId);
-    const prevLevel = S.getLevelInfo(member.xp).level;
     member.xp = Math.max(0, (Number(member.xp) || 0) + delta);
     const log = S.ensureDayLog(state, todayKeyNow(), memberId);
     log.xpEarnedToday = Math.max(0, (log.xpEarnedToday || 0) + delta);
-    const nextLevel = S.getLevelInfo(member.xp).level;
     if (delta > 0 && reason) showToast(reason);
-    if (nextLevel > prevLevel) showToast(`${member.name} reached level ${nextLevel}`);
   }
 
   function updateSyncBadge(mode, detail) {
     const pill = document.getElementById('syncStatus');
     const text = document.getElementById('syncText');
     if (!pill || !text) return;
-    if (mode === 'server') {
-      pill.classList.remove('local');
-      text.textContent = detail || 'Saved';
-    } else {
-      pill.classList.add('local');
-      text.textContent = detail || 'Local';
+    pill.classList.toggle('local', mode !== 'server');
+    text.textContent = detail || (mode === 'server' ? 'Synced' : 'Local');
+  }
+
+  async function flushSaveQueue() {
+    if (!serverAvailable || !authState.authenticated) return;
+    if (saveInFlight) {
+      saveQueued = true;
+      return;
+    }
+    saveInFlight = true;
+    saveQueued = false;
+    updateSyncBadge('server', 'Saving');
+
+    try {
+      const res = await fetch('/api/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state),
+      });
+      if (res.status === 401) {
+        authState.authenticated = false;
+        renderAuthGate('Your session expired. Sign in again to continue.');
+        return;
+      }
+      if (!res.ok) {
+        updateSyncBadge('local', 'Save issue');
+        showToast('Could not sync to server — saved locally');
+        return;
+      }
+      const data = await res.json();
+      if (data.revision) lastKnownRevision = data.revision;
+      updateSyncBadge('server', 'Synced');
+    } catch {
+      updateSyncBadge('local', 'Offline');
+    } finally {
+      saveInFlight = false;
+      if (saveQueued) {
+        saveQueued = false;
+        flushSaveQueue();
+      }
     }
   }
 
-  function persistState() {
+  function persistState(immediate = false) {
     state.meta.updatedAt = new Date().toISOString();
     try {
       localStorage.setItem(S.STORAGE_KEY, JSON.stringify(state));
     } catch {
       // Ignore quota errors
     }
-
     if (!serverAvailable) {
       updateSyncBadge('local', 'Browser only');
       return;
     }
-
-    updateSyncBadge('server', 'Saving');
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      isSaving = true;
-      try {
-        const res = await fetch('/api/state', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(state),
-        });
-        if (res.status === 401) {
-          authState.authenticated = false;
-          renderAuthGate();
-          return;
-        }
-        if (res.ok) {
-          const data = await res.json();
-          if (data.revision) lastKnownRevision = data.revision;
-          updateSyncBadge('server', 'Synced');
-        } else {
-          updateSyncBadge('local', 'Save retry needed');
-        }
-      } catch {
-        updateSyncBadge('local', 'Offline');
-      } finally {
-        isSaving = false;
-      }
-    }, 260);
+    clearTimeout(saveDebounce);
+    if (immediate) {
+      flushSaveQueue();
+    } else {
+      updateSyncBadge('server', 'Saving');
+      saveDebounce = setTimeout(flushSaveQueue, 220);
+    }
   }
 
   async function pullLatestIfChanged() {
-    if (!serverAvailable || !authState.authenticated || isSaving || !modalBackdrop.classList.contains('hidden')) return;
-    // Do not interrupt user while typing in an input
+    if (!serverAvailable || !authState.authenticated || saveInFlight || saveQueued || saveDebounce) return;
+    if (!modalBackdrop.classList.contains('hidden')) return;
     const focused = document.activeElement;
-    if (focused && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA')) return;
+    if (focused && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA' || focused.tagName === 'SELECT')) return;
+
     try {
       const res = await fetch('/api/state/version', { cache: 'no-store' });
       if (res.status === 401) {
@@ -193,18 +214,16 @@
       const v = await res.json();
       if (v.revision && v.revision > lastKnownRevision) {
         const sRes = await fetch('/api/state', { cache: 'no-store' });
-        if (sRes.ok) {
-          const sData = await sRes.json();
-          if (!sData.empty && sData.state) {
-            state = AP.ensureAutopilotState(S.normalizeState(sData.state));
-            lastKnownRevision = (state.meta && state.meta.revision) || v.revision;
-            render();
-            showToast('Updated with latest shared changes');
-          }
+        if (!sRes.ok) return;
+        const sData = await sRes.json();
+        if (!sData.empty && sData.state) {
+          state = AP.ensureAutopilotState(S.normalizeState(sData.state));
+          lastKnownRevision = (state.meta && state.meta.revision) || v.revision;
+          render();
         }
       }
     } catch {
-      // Ignore transient network hiccups
+      // Ignore transient network errors
     }
   }
 
@@ -216,12 +235,11 @@
         state = AP.ensureAutopilotState(S.normalizeState(data.state));
       } else {
         state = AP.ensureAutopilotState(S.createStarterState(todayKeyNow()));
-        persistState();
+        persistState(true);
       }
       lastKnownRevision = (state.meta && state.meta.revision) || 1;
     }
 
-    // Sync names from auth accounts if present
     for (const acc of authState.accounts || []) {
       if (acc.id === 'me' || acc.id === 'her') {
         S.getMember(state, acc.id).name = acc.name;
@@ -236,7 +254,7 @@
     if (apRes && apRes.ok) autopilotStatus = await apRes.json();
 
     const { changed } = AP.runDailyAutopilot(state, todayKeyNow());
-    if (changed) persistState();
+    if (changed) persistState(true);
 
     authGate.classList.add('hidden');
     appShell.classList.remove('hidden');
@@ -244,7 +262,7 @@
     render();
   }
 
-  // ---- AUTH GATE RENDERER ----
+  // ---- AUTH GATE ----
 
   function renderAuthGate(errorMsg = '') {
     appShell.classList.add('hidden');
@@ -254,32 +272,46 @@
     if (!authState.configured) {
       authCard.innerHTML = `
         <div class="brand">
-          <span class="brand-glyph" aria-hidden="true"></span>
-          <span class="brand-name">PersonalTrack</span>
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </span>
+          <span class="brand-text">PersonalTrack</span>
         </div>
         <div>
-          <h1 class="auth-title">Set up your two accounts</h1>
-          <p class="auth-sub">Create private logins for both of you. You will each see your own daily space and be able to view and edit each other’s schedule.</p>
+          <h1 class="auth-heading">Create your two accounts</h1>
+          <p class="auth-sub">Set a username and password for each of you. Both of you can log in from any phone or laptop and edit each other’s schedule.</p>
         </div>
         ${errorMsg ? `<div class="auth-error">${esc(errorMsg)}</div>` : ''}
         <form class="form-stack" id="authSetupForm">
-          <strong style="font-size:13.5px;">First account (you)</strong>
-          <div class="field-row-2">
-            <div class="field"><label>Name</label><input class="input" name="meName" required value="Jatin" /></div>
-            <div class="field"><label>Username</label><input class="input" name="meUser" required value="jatin" autocomplete="username" /></div>
+          <div style="font-size:12.5px; font-weight:700; color:var(--iris-bright);">Your account</div>
+          <div class="field-2">
+            <div class="field"><label>Your name</label><input class="input" name="meName" id="setupMeName" required value="Jatin" /></div>
+            <div class="field"><label>Username</label><input class="input" name="meUser" id="setupMeUser" required value="jatin" autocomplete="username" /></div>
           </div>
-          <div class="field"><label>Password</label><input type="password" class="input" name="mePass" required minlength="4" placeholder="At least 4 characters" autocomplete="new-password" /></div>
-
-          <hr class="setup-divider" />
-
-          <strong style="font-size:13.5px;">Second account (partner)</strong>
-          <div class="field-row-2">
-            <div class="field"><label>Name</label><input class="input" name="herName" required placeholder="Her name" /></div>
-            <div class="field"><label>Username</label><input class="input" name="herUser" required placeholder="Short login name" /></div>
+          <div class="field">
+            <label>Your password</label>
+            <div class="pw-wrap">
+              <input type="password" class="input" name="mePass" required minlength="4" placeholder="At least 4 characters" autocomplete="new-password" />
+              <button type="button" class="pw-toggle" data-action="toggle-pw">Show</button>
+            </div>
           </div>
-          <div class="field"><label>Password</label><input type="password" class="input" name="herPass" required minlength="4" placeholder="At least 4 characters" autocomplete="new-password" /></div>
 
-          <button type="submit" class="btn-accent" style="width:100%; padding:11px;">Create workspace and sign in</button>
+          <hr class="auth-divider" />
+
+          <div style="font-size:12.5px; font-weight:700; color:var(--rose);">Partner’s account</div>
+          <div class="field-2">
+            <div class="field"><label>Her name</label><input class="input" name="herName" id="setupHerName" required placeholder="e.g. Bharti" /></div>
+            <div class="field"><label>Username</label><input class="input" name="herUser" id="setupHerUser" required placeholder="Auto-filled" /></div>
+          </div>
+          <div class="field">
+            <label>Her password</label>
+            <div class="pw-wrap">
+              <input type="password" class="input" name="herPass" required minlength="4" placeholder="At least 4 characters" autocomplete="new-password" />
+              <button type="button" class="pw-toggle" data-action="toggle-pw">Show</button>
+            </div>
+          </div>
+
+          <button type="submit" class="btn-primary" id="setupSubmitBtn" style="width:100%; padding:11px; margin-top:4px;">Create workspace and sign in</button>
         </form>
       `;
       return;
@@ -288,12 +320,14 @@
     const userHints = (authState.accounts || []).map((a) => `${a.name} (${a.username})`).join(' or ');
     authCard.innerHTML = `
       <div class="brand">
-        <span class="brand-glyph" aria-hidden="true"></span>
-        <span class="brand-name">PersonalTrack</span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        </span>
+        <span class="brand-text">PersonalTrack</span>
       </div>
       <div>
-        <h1 class="auth-title">Sign in</h1>
-        <p class="auth-sub">Shared life and schedule workspace for ${esc(userHints || 'both of you')}.</p>
+        <h1 class="auth-heading">Sign in</h1>
+        <p class="auth-sub">Shared workspace for ${esc(userHints || 'both of you')}.</p>
       </div>
       ${errorMsg ? `<div class="auth-error">${esc(errorMsg)}</div>` : ''}
       <form class="form-stack" id="authLoginForm">
@@ -303,9 +337,12 @@
         </div>
         <div class="field">
           <label for="loginPass">Password</label>
-          <input id="loginPass" type="password" class="input" name="password" required autocomplete="current-password" placeholder="Enter your password" />
+          <div class="pw-wrap">
+            <input id="loginPass" type="password" class="input" name="password" required autocomplete="current-password" placeholder="Enter your password" />
+            <button type="button" class="pw-toggle" data-action="toggle-pw">Show</button>
+          </div>
         </div>
-        <button type="submit" class="btn-accent" style="width:100%; padding:11px;">Sign in</button>
+        <button type="submit" class="btn-primary" id="loginSubmitBtn" style="width:100%; padding:11px; margin-top:4px;">Sign in</button>
       </form>
     `;
   }
@@ -329,7 +366,6 @@
       }
     }
 
-    // Offline file fallback
     let localRaw = null;
     try {
       const saved = localStorage.getItem(S.STORAGE_KEY);
@@ -346,55 +382,53 @@
   }
 
   function applyTheme() {
-    const theme = state.settings && state.settings.theme === 'dark' ? 'dark' : 'light';
+    const theme = state.settings && state.settings.theme === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#0A0B0E' : '#F5F6F8');
     const btn = document.getElementById('themeToggleBtn');
     if (btn) btn.innerHTML = theme === 'dark' ? ICON_SUN : ICON_MOON;
   }
 
-  function updateNavChrome() {
+  function updateChrome() {
     const me = S.getMember(state, 'me');
     const her = S.getMember(state, 'her');
 
-    const btnMe = document.getElementById('memberBtnMe');
-    const btnHer = document.getElementById('memberBtnHer');
-    if (btnMe) {
-      btnMe.textContent = me.name;
-      btnMe.classList.toggle('active', activeMember === 'me');
-    }
-    if (btnHer) {
-      btnHer.textContent = her.name;
-      btnHer.classList.toggle('active', activeMember === 'her');
-    }
+    const nameMe = document.getElementById('nameMe');
+    const nameHer = document.getElementById('nameHer');
+    const avatarMe = document.getElementById('avatarMe');
+    const avatarHer = document.getElementById('avatarHer');
+    if (nameMe) nameMe.textContent = me.name;
+    if (nameHer) nameHer.textContent = her.name;
+    if (avatarMe) avatarMe.textContent = (me.name || 'J').slice(0, 1).toUpperCase();
+    if (avatarHer) avatarHer.textContent = (her.name || 'P').slice(0, 1).toUpperCase();
 
-    const viewingOtherBar = document.getElementById('viewingOtherBar');
-    const viewingOtherText = document.getElementById('viewingOtherText');
+    document.getElementById('memberBtnMe').classList.toggle('active', activeMember === 'me');
+    document.getElementById('memberBtnHer').classList.toggle('active', activeMember === 'her');
+
     const loggedId = authState.user ? authState.user.id : 'me';
-    const isViewingOther = activeMember !== loggedId && (currentView === 'today' || currentView === 'health');
-    if (viewingOtherBar && viewingOtherText) {
-      viewingOtherBar.classList.toggle('hidden', !isViewingOther);
-      if (isViewingOther) {
+    const isOther = activeMember !== loggedId && (currentView === 'today' || currentView === 'autopilot');
+    const bar = document.getElementById('viewingOtherBar');
+    const barText = document.getElementById('viewingOtherText');
+    if (bar && barText) {
+      bar.classList.toggle('hidden', !isOther);
+      if (isOther) {
         const target = S.getMember(state, activeMember);
-        viewingOtherText.textContent = `Viewing ${target.name}’s space. Any edits you make save directly to their schedule and habits.`;
+        barText.textContent = `Viewing ${target.name}’s space — any changes save directly to their schedule and habits.`;
       }
     }
 
-    const openCashflow = (state.cashflowTasks || []).filter((t) => t.status !== 'paid').length;
-    const openFixes = (state.webFixes || []).filter((f) => f.status !== 'paid').length;
-    const activeProjs = (state.webProjects || []).filter((p) => p.status === 'active').length;
-    const openPartner = (state.partnerWork || []).filter((t) => t.status !== 'done').length;
-
-    const cEl = document.getElementById('badgeCashflow');
-    if (cEl) cEl.textContent = String(openCashflow);
-    const wEl = document.getElementById('badgeCareer');
-    if (wEl) wEl.textContent = String(openFixes + activeProjs);
-    const pEl = document.getElementById('badgePartner');
-    if (pEl) pEl.textContent = String(openPartner);
+    const openWork =
+      (state.cashflowTasks || []).filter((t) => t.status !== 'paid').length +
+      (state.webFixes || []).filter((f) => f.status !== 'paid').length +
+      (state.webProjects || []).filter((p) => p.status === 'active').length;
+    const badgeWork = document.getElementById('badgeWork');
+    if (badgeWork) badgeWork.textContent = String(openWork);
 
     const apDot = document.getElementById('badgeAutopilotDot');
     if (apDot) apDot.classList.toggle('off', !(state.autopilot && state.autopilot.enabled));
 
-    document.querySelectorAll('.nav-tab').forEach((btn) => {
+    document.querySelectorAll('#navList .nav-pill, #mobileNavList .tab-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === currentView);
     });
   }
@@ -434,44 +468,14 @@
       taskTitle: timer.taskTitle,
       pillar: timer.pillar,
     });
-    const xpGain = Math.max(10, Math.round(minutes * 1.2));
-    awardXp(xpGain, `Logged ${minutes} minutes of focused work`, activeMember);
+    awardXp(Math.max(10, Math.round(minutes * 1.2)), `Logged ${minutes} min of focused work`, activeMember);
     playChime();
     timer.remainingSeconds = timer.totalSeconds;
-    persistState();
+    persistState(true);
     render();
   }
 
-  function buildCircadianStrip(now, schedule, activeIndex) {
-    const slots = (schedule || []).slice(0, 8);
-    if (!slots.length) return '';
-    const mins = S.getClockMinutes(now, tz());
-    const startDay = Math.min(420, AP.parseMinutes(slots[0].time) || 420);
-    const endDay = Math.max(1380, AP.parseMinutes(slots[slots.length - 1].time) + 90);
-    const clamped = Math.max(startDay, Math.min(endDay, mins));
-    const pct = Math.max(2, Math.min(98, ((clamped - startDay) / Math.max(60, endDay - startDay)) * 100));
-
-    return `
-      <div class="circadian-wrap">
-        <div class="circadian-track" style="grid-template-columns: repeat(${slots.length}, 1fr);">
-          ${slots
-            .map((slot, idx) => {
-              const cls = idx === activeIndex ? 'is-current' : idx < activeIndex ? 'is-past' : '';
-              return `
-                <div class="circadian-slot ${cls}" data-action="edit-schedule-block" data-member="${activeMember}" data-id="${esc(slot.id)}" style="cursor:pointer;" title="Click to edit this time block">
-                  <span class="slot-time">${esc(slot.time)}</span>
-                  <span class="slot-name">${esc(slot.title)}</span>
-                </div>
-              `;
-            })
-            .join('')}
-          <div class="circadian-needle" style="left:${pct.toFixed(1)}%" aria-hidden="true"></div>
-        </div>
-      </div>
-    `;
-  }
-
-  // ---- VIEW RENDERERS ----
+  // ---- SPACE 1: TODAY ----
 
   function renderTodayView() {
     const now = new Date();
@@ -479,95 +483,114 @@
     const member = currentMember();
     const otherId = activeMember === 'me' ? 'her' : 'me';
     const other = S.getMember(state, otherId);
+
     const log = S.ensureDayLog(state, todayKey, activeMember);
     const comp = S.getDayCompletion(state, todayKey, activeMember);
     const streak = S.getCurrentStreak(state, todayKey, activeMember);
-    const cur = (state.settings && state.settings.currency) || '₹';
-
-    const nowGuide = AP.getCurrentGuidance(state, now, activeMember);
+    const guide = AP.getCurrentGuidance(state, now, activeMember);
     const otherGuide = AP.getCurrentGuidance(state, now, otherId);
     const activeHabits = (member.habits || []).filter((h) => h.active !== false);
-    const pendingCash = (state.cashflowTasks || []).filter((t) => t.status === 'pending' || t.status === 'doing').slice(0, 3);
-    const partnerAssigned = (state.partnerWork || []).filter((w) => (w.owner === activeMember || w.owner === 'both') && w.status !== 'done').slice(0, 4);
-    const activePresetMins = Math.round(timer.totalSeconds / 60);
+    const waterGoal = member.waterGoalGlasses || 8;
+    const workout = log.workout || { done: false, type: '', minutes: 30 };
+    const activePreset = Math.round(timer.totalSeconds / 60);
+
+    const days14 = [];
+    for (let i = 13; i >= 0; i--) days14.push(S.shiftDateKey(todayKey, -i));
 
     return `
-      <!-- Live Circadian Day-Strip Hero -->
-      <section class="day-hero">
-        <div class="day-hero-top">
-          <div>
-            <div class="day-date-line">${esc(member.name)} — ${esc(formatFullDate(now))}</div>
-            <h1 class="day-now-heading">${esc(nowGuide.headline)}</h1>
-            <p class="day-now-note">${esc(nowGuide.sub)}</p>
+      <div class="page-intro">
+        <div>
+          <h1 class="page-title">${esc(greetingForClock())}, ${esc(member.name)}</h1>
+          <p class="page-sub">${esc(formatFullDate(now))} — focus on what’s right in front of you.</p>
+        </div>
+        <div class="stat-strip">
+          <div class="stat-item">
+            <span class="stat-val" style="color:var(--mint);">${comp.score}%</span>
+            <span class="stat-lbl">Today</span>
           </div>
-          <div class="day-hero-right">
-            <div class="day-score-summary">
-              <div class="metric-pair">
-                <span class="metric-num">${comp.score}%</span>
-                <span class="metric-label">Day progress</span>
-              </div>
-              <div class="metric-pair">
-                <span class="metric-num">${streak}d</span>
-                <span class="metric-label">Current run</span>
-              </div>
-              <div class="metric-pair">
-                <span class="metric-num">${comp.focusMinutes}m</span>
-                <span class="metric-label">Focused</span>
-              </div>
+          <div class="stat-item">
+            <span class="stat-val">${streak}d</span>
+            <span class="stat-lbl">Streak</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-val">${comp.focusMinutes}m</span>
+            <span class="stat-lbl">Focused</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Focus Hero + Clickable Day Timeline -->
+      <section class="focus-hero">
+        <div class="focus-hero-top">
+          <div>
+            <div class="now-pill">
+              <span class="now-pulse"></span>
+              <span>Now (${esc(guide.block)})</span>
             </div>
+            <h2 class="hero-headline">${esc(guide.headline)}</h2>
+            <p class="hero-desc">${esc(guide.sub)}</p>
+          </div>
+
+          <div class="timer-box" aria-label="Focus timer">
+            <span class="timer-digits" id="timerClock">${formatTimer(timer.remainingSeconds)}</span>
+            <div class="preset-row">
+              ${[5, 25, 45]
+                .map((m) => `<button class="preset-btn ${activePreset === m ? 'active' : ''}" data-action="timer-preset" data-mins="${m}">${m}m</button>`)
+                .join('')}
+            </div>
+            <button class="btn-primary btn-xs" data-action="timer-toggle">${timer.running ? 'Pause' : 'Start'}</button>
+            <button class="btn-secondary btn-xs" data-action="timer-finish-now" title="Finish and log minutes">Log</button>
           </div>
         </div>
 
-        ${buildCircadianStrip(now, nowGuide.schedule, nowGuide.slotIndex)}
+        <div class="timeline-strip">
+          ${(guide.schedule || [])
+            .map(
+              (b, idx) => `
+            <button class="tl-block ${idx === guide.slotIndex ? 'is-now' : ''}" data-action="edit-schedule-block" data-member="${activeMember}" data-id="${esc(b.id)}" title="Click to edit this block">
+              <span class="tl-time">${esc(b.time)}</span>
+              <span class="tl-title">${esc(b.title)}</span>
+            </button>
+          `
+            )
+            .join('')}
+        </div>
 
-        <div class="day-hero-foot">
-          <div class="hero-action-group">
-            <button class="btn-accent" data-action="now-primary" data-type="${esc(nowGuide.actionType)}">${esc(nowGuide.actionLabel)}</button>
-            <button class="btn-outline" data-action="sweep-morning">Complete morning</button>
-            <button class="btn-outline" data-action="sweep-night">Complete night</button>
-            <button class="btn-outline" data-action="goto-view" data-view="schedules">Edit schedules</button>
+        <div class="hero-actions">
+          <div class="btn-group">
+            <button class="btn-primary btn-xs" data-action="ignite-5m">5 min starter</button>
+            <button class="btn-secondary btn-xs" data-action="sweep-morning">Morning done</button>
+            <button class="btn-secondary btn-xs" data-action="sweep-night">Night done</button>
           </div>
-
-          <div class="inline-timer" aria-label="Focus timer">
-            <span class="timer-readout" id="timerClock">${formatTimer(timer.remainingSeconds)}</span>
-            <div class="timer-preset-group">
-              ${[5, 25, 45]
-                .map(
-                  (m) =>
-                    `<button class="preset-chip ${activePresetMins === m ? 'active' : ''}" data-action="timer-preset" data-mins="${m}">${m}m</button>`
-                )
-                .join('')}
-            </div>
-            <button class="btn-ink btn-sm" data-action="timer-toggle">${timer.running ? 'Pause' : 'Start'}</button>
-            <button class="btn-outline btn-sm" data-action="timer-finish-now" title="Finish and log this session">Log</button>
-          </div>
+          <button class="btn-ghost btn-xs" data-action="goto-view" data-view="together">Compare schedules</button>
         </div>
       </section>
 
-      <div class="ledger-grid">
-        <div class="column-stack">
-          <section class="sheet">
-            <div class="section-head">
+      <div class="grid-main">
+        <!-- Left Column: Top 3 + Habits -->
+        <div class="stack">
+          <section class="panel">
+            <div class="panel-head">
               <div>
-                <h2 class="section-title">${esc(member.name)}’s three commitments</h2>
-                <p class="section-note">Filled automatically each morning. Finish these three to win the day.</p>
+                <h2 class="panel-title">Today’s top 3</h2>
+                <p class="panel-sub">Auto-planned each morning. Tap to check off or edit inline.</p>
               </div>
-              <span class="status-label ${comp.top3Done === 3 ? 'is-done' : ''}">${comp.top3Done} of 3 done</span>
+              <span class="badge ${comp.top3Done === 3 ? 'badge-mint' : ''}">${comp.top3Done}/3</span>
             </div>
-            <div class="ledger-list">
+            <div class="list">
               ${[
-                { key: 'health', label: 'Health', placeholder: 'Movement and daily care' },
+                { key: 'health', label: 'Health', placeholder: 'Exercise and hair/self-care' },
                 { key: 'wealth', label: 'Cashflow', placeholder: 'Forms and loan work' },
-                { key: 'career', label: 'Focus work', placeholder: 'Web fix, milestone or learning task' },
+                { key: 'career', label: 'Focus', placeholder: 'Web fix, milestone or learning' },
               ]
-                .map((row) => {
-                  const done = Boolean(log.top3[`${row.key}Done`]);
-                  const val = log.top3[row.key] || '';
+                .map((item) => {
+                  const done = Boolean(log.top3[`${item.key}Done`]);
+                  const val = log.top3[item.key] || '';
                   return `
-                    <div class="commitment-row ${done ? 'is-done' : ''}">
-                      <button class="check-box ${done ? 'checked' : ''}" data-action="toggle-top3" data-key="${row.key}" aria-label="Mark ${row.label} complete">${ICON_CHECK}</button>
-                      <span class="commitment-domain">${row.label}</span>
-                      <input class="commitment-input" data-action="edit-top3" data-key="${row.key}" value="${esc(val)}" placeholder="${esc(row.placeholder)}" />
+                    <div class="commit-row ${done ? 'is-done' : ''}">
+                      <button class="check-btn ${done ? 'checked' : ''}" data-action="toggle-top3" data-key="${item.key}" aria-label="Toggle ${item.label}">${ICON_CHECK}</button>
+                      <span class="commit-tag">${item.label}</span>
+                      <input class="commit-input" data-action="edit-top3" data-key="${item.key}" value="${esc(val)}" placeholder="${esc(item.placeholder)}" />
                     </div>
                   `;
                 })
@@ -575,31 +598,29 @@
             </div>
           </section>
 
-          <section class="sheet">
-            <div class="section-head">
+          <section class="panel">
+            <div class="panel-head">
               <div>
-                <h2 class="section-title">Daily routine</h2>
-                <p class="section-note">${comp.doneHabits} of ${comp.totalHabits} habits checked off today.</p>
+                <h2 class="panel-title">Daily habits</h2>
+                <p class="panel-sub">${comp.doneHabits} of ${comp.totalHabits} done today.</p>
               </div>
-              <div style="display:flex; gap:8px; align-items:center;">
-                <button class="btn-outline btn-sm" data-action="add-water">Water ${comp.water}/${comp.waterGoal}</button>
-                <button class="btn-outline btn-sm" data-action="open-modal" data-modal="habit">Add habit</button>
-              </div>
+              <button class="btn-secondary btn-xs" data-action="open-modal" data-modal="habit">Add habit</button>
             </div>
-            <div class="ledger-list">
+            <div class="list">
               ${activeHabits
                 .map((h) => {
                   const done = Boolean(log.habitsDone[h.id]);
                   const hStreak = S.getHabitStreak(state, h.id, todayKey, activeMember);
                   return `
-                    <div class="ledger-row ${done ? 'is-done' : ''}">
-                      <button class="check-box ${done ? 'checked' : ''}" data-action="toggle-habit" data-id="${esc(h.id)}" aria-label="Mark ${esc(h.title)} complete">${ICON_CHECK}</button>
-                      <div class="row-main">
+                    <div class="row ${done ? 'is-done' : ''}">
+                      <button class="check-btn ${done ? 'checked' : ''}" data-action="toggle-habit" data-id="${esc(h.id)}" aria-label="Toggle ${esc(h.title)}">${ICON_CHECK}</button>
+                      <div class="row-body">
                         <div class="row-title">${esc(h.title)}</div>
                         ${h.note ? `<div class="row-sub">${esc(h.note)}</div>` : ''}
                       </div>
-                      <div class="row-right">
-                        ${hStreak > 0 ? `<span class="status-label is-done">${hStreak}d</span>` : ''}
+                      <div class="row-end">
+                        ${hStreak > 0 ? `<span class="badge badge-mint">${hStreak}d</span>` : ''}
+                        <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-habit" data-id="${esc(h.id)}" aria-label="Remove habit">${ICON_X}</button>
                       </div>
                     </div>
                   `;
@@ -609,286 +630,113 @@
           </section>
         </div>
 
-        <div class="column-stack">
-          <!-- Live Partner Glance Card -->
-          <section class="sheet">
-            <div class="section-head">
+        <!-- Right Column: Partner Live Glance + Health Quick Log + Evening Close -->
+        <div class="stack">
+          <section class="panel">
+            <div class="panel-head">
               <div>
-                <h2 class="section-title">${esc(other.name)} right now</h2>
-                <p class="section-note">${esc(otherGuide.block)}</p>
+                <h2 class="panel-title">${esc(other.name)} right now</h2>
+                <p class="panel-sub">${esc(otherGuide.block)}</p>
               </div>
-              <button class="btn-outline btn-sm" data-action="switch-member" data-member="${otherId}">View ${esc(other.name)}</button>
+              <button class="btn-secondary btn-xs" data-action="switch-member" data-member="${otherId}">Open ${esc(other.name)}</button>
             </div>
-            <div class="row-title">${esc(otherGuide.headline)}</div>
-            <div class="row-sub">${esc(otherGuide.sub)}</div>
-          </section>
-
-          <section class="sheet">
-            <div class="section-head">
-              <div>
-                <h2 class="section-title">Up next</h2>
-                <p class="section-note">Open shared tasks and client queue.</p>
+            <div class="row">
+              <div class="row-body">
+                <div class="row-title">${esc(otherGuide.headline)}</div>
+                <div class="row-sub">${esc(otherGuide.sub)}</div>
               </div>
-              <button class="btn-outline btn-sm" data-action="goto-view" data-view="cashflow">See all</button>
-            </div>
-            <div class="ledger-list">
-              ${
-                partnerAssigned.length
-                  ? partnerAssigned
-                      .map(
-                        (w) => `
-                      <div class="ledger-row">
-                        <div class="row-main">
-                          <div class="row-title">${esc(w.title)}</div>
-                          <div class="row-sub">Shared task${w.dueDate ? ` — due ${esc(w.dueDate)}` : ''}</div>
-                        </div>
-                        <button class="btn-outline btn-sm" data-action="cycle-partner-work" data-id="${esc(w.id)}">${w.status === 'todo' ? 'Start' : 'Finish'}</button>
-                      </div>
-                    `
-                      )
-                      .join('')
-                  : ''
-              }
-              ${
-                pendingCash.length
-                  ? pendingCash
-                      .map(
-                        (t) => `
-                      <div class="ledger-row">
-                        <div class="row-main">
-                          <div class="row-title">${esc(t.title)}</div>
-                          <div class="row-sub">${esc(t.client || 'Client')}</div>
-                        </div>
-                        <div class="row-right">
-                          <span class="money-col is-pending">${esc(S.formatMoney(t.amount, cur))}</span>
-                          <button class="btn-outline btn-sm" data-action="advance-cashflow" data-id="${esc(t.id)}">${t.status === 'pending' ? 'Start' : 'Finish'}</button>
-                        </div>
-                      </div>
-                    `
-                      )
-                      .join('')
-                  : !partnerAssigned.length
-                    ? '<div class="empty-note">All open tasks are clear right now.</div>'
-                    : ''
-              }
             </div>
           </section>
 
-          <section class="sheet">
-            <div class="section-head">
+          <section class="panel">
+            <div class="panel-head">
               <div>
-                <h2 class="section-title">Evening close</h2>
-                <p class="section-note">Optional note for ${esc(member.name)}. Autopilot closes the summary automatically if skipped.</p>
+                <h2 class="panel-title">Health, exercise &amp; hair</h2>
+                <p class="panel-sub">Log movement, water, and sleep in seconds.</p>
               </div>
+              ${workout.done ? '<span class="badge badge-mint">Workout done</span>' : ''}
+            </div>
+
+            <div class="field-2">
+              <input id="workoutTypeInput" class="input" value="${esc(workout.type || '')}" placeholder="Workout (walk, gym...)" />
+              <div style="display:flex; gap:6px;">
+                <input id="workoutMinInput" type="number" class="input" value="${workout.minutes || 30}" min="5" max="180" style="width:74px;" />
+                <button class="btn-mint btn-xs" style="flex:1;" data-action="log-workout">${workout.done ? 'Update' : 'Log'}</button>
+              </div>
+            </div>
+
+            <div>
+              <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-2); margin-bottom:6px;">
+                <span>Water</span>
+                <strong>${log.water || 0} / ${waterGoal} glasses</strong>
+              </div>
+              <div class="water-row">
+                ${Array.from({ length: waterGoal }, (_, i) => {
+                  const filled = i < (log.water || 0);
+                  return `<button class="water-btn ${filled ? 'filled' : ''}" data-action="set-water" data-count="${i + 1}">${i + 1}</button>`;
+                }).join('')}
+              </div>
+            </div>
+
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input id="sleepInput" type="number" step="0.5" min="0" max="16" class="input" value="${log.sleepHours ?? ''}" placeholder="Sleep hours (goal ${member.sleepGoalHours || 7.5}h)" />
+              <button class="btn-secondary btn-xs" data-action="save-sleep" style="padding:9px 12px;">Save</button>
+            </div>
+
+            ${
+              activeMember === 'me'
+                ? `<div class="info-strip">
+                    <strong>Hair &amp; recovery:</strong> Sleep (${member.sleepGoalHours || 7.5}h+), protein, daily exercise, and steady scalp care are your daily levers. For ongoing shedding, book one dermatologist visit for a clear root-cause plan.
+                  </div>`
+                : ''
+            }
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Evening wrap-up</h2>
             </div>
             <div class="form-stack">
-              <div class="field">
-                <label for="refWin">What moved forward today</label>
-                <input id="refWin" class="input" data-action="edit-reflection" data-field="win" value="${esc(log.reflection.win)}" placeholder="One honest win from today" />
-              </div>
-              <div class="field">
-                <label for="refTomorrow">First step tomorrow</label>
-                <input id="refTomorrow" class="input" data-action="edit-reflection" data-field="tomorrowOne" value="${esc(log.reflection.tomorrowOne)}" placeholder="Start here tomorrow morning" />
-              </div>
+              <input class="input" data-action="edit-reflection" data-field="win" value="${esc(log.reflection.win)}" placeholder="One honest win from today" />
+              <input class="input" data-action="edit-reflection" data-field="tomorrowOne" value="${esc(log.reflection.tomorrowOne)}" placeholder="First priority tomorrow morning" />
             </div>
           </section>
         </div>
       </div>
-    `;
-  }
 
-  // ---- SIDE-BY-SIDE SHARED SCHEDULES VIEW ----
-  function renderSchedulesView() {
-    const now = new Date();
-    const me = S.getMember(state, 'me');
-    const her = S.getMember(state, 'her');
-    const meGuide = AP.getCurrentGuidance(state, now, 'me');
-    const herGuide = AP.getCurrentGuidance(state, now, 'her');
-
-    function renderScheduleColumn(member, guide) {
-      const blocks = guide.schedule || [];
-      const otherId = member.id === 'me' ? 'her' : 'me';
-      const otherName = S.getMember(state, otherId).name;
-      return `
-        <section class="sheet">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">${esc(member.name)}’s schedule</h2>
-              <p class="section-note">Now: ${esc(guide.headline)}</p>
-            </div>
-            <button class="btn-accent btn-sm" data-action="open-schedule-modal" data-member="${member.id}">Add block</button>
-          </div>
-          <div class="ledger-list">
-            ${
-              blocks.length
-                ? blocks
-                    .map((b, idx) => {
-                      const isNow = idx === guide.slotIndex;
-                      return `
-                        <div class="schedule-row-item ${isNow ? 'is-now' : ''}">
-                          <div class="schedule-time-col">
-                            ${esc(b.time)}${b.endTime ? `<div style="font-weight:400; color:var(--ink-quiet);">${esc(b.endTime)}</div>` : ''}
-                          </div>
-                          <div class="row-main">
-                            <div class="row-top">
-                              <span class="row-title">${esc(b.title)}</span>
-                              ${isNow ? '<span class="status-label is-doing">Now</span>' : ''}
-                            </div>
-                            ${b.note ? `<div class="row-sub">${esc(b.note)}</div>` : ''}
-                          </div>
-                          <div class="row-right">
-                            <button class="btn-outline btn-sm" data-action="edit-schedule-block" data-member="${member.id}" data-id="${esc(b.id)}">Edit</button>
-                            <button class="btn-outline btn-sm" data-action="copy-schedule-block" data-from="${member.id}" data-to="${otherId}" data-id="${esc(b.id)}" title="Copy to ${esc(otherName)}’s schedule">Copy</button>
-                            <button class="btn-danger btn-sm icon-only" data-action="delete-schedule-block" data-member="${member.id}" data-id="${esc(b.id)}" aria-label="Delete block">${ICON_X}</button>
-                          </div>
-                        </div>
-                      `;
-                    })
-                    .join('')
-                : '<div class="empty-note">No time blocks yet. Add a block to set up the day.</div>'
-            }
-          </div>
-        </section>
-      `;
-    }
-
-    return `
-      <header class="view-header">
-        <div>
-          <h1 class="view-title">Shared daily schedules</h1>
-          <p class="view-subtitle">View and edit both schedules side by side. Changes sync automatically and update each person’s live day strip.</p>
-        </div>
-        <button class="btn-accent" data-action="open-schedule-modal" data-member="both">Add to both schedules</button>
-      </header>
-
-      <div class="split-2">
-        ${renderScheduleColumn(me, meGuide)}
-        ${renderScheduleColumn(her, herGuide)}
-      </div>
-    `;
-  }
-
-  function renderHealthView() {
-    const todayKey = todayKeyNow();
-    const member = currentMember();
-    const log = S.ensureDayLog(state, todayKey, activeMember);
-    const waterGoal = member.waterGoalGlasses || 8;
-    const activeHabits = (member.habits || []).filter((h) => h.active !== false);
-    const workout = log.workout || { done: false, type: '', minutes: 30 };
-
-    const days = [];
-    for (let i = 13; i >= 0; i--) {
-      days.push(S.shiftDateKey(todayKey, -i));
-    }
-
-    return `
-      <header class="view-header">
-        <div>
-          <h1 class="view-title">${esc(member.name)}’s health and habits</h1>
-          <p class="view-subtitle">Daily movement, hydration, sleep, and routine consistency over the last fourteen days.</p>
-        </div>
-        <div class="header-metrics">
-          <div class="metric-pair">
-            <span class="metric-num">${log.water || 0}/${waterGoal}</span>
-            <span class="metric-label">Glasses of water</span>
-          </div>
-          <div class="metric-pair">
-            <span class="metric-num">${log.sleepHours != null ? `${log.sleepHours}h` : '--'}</span>
-            <span class="metric-label">Last night sleep</span>
-          </div>
-        </div>
-      </header>
-
-      ${
-        activeMember === 'me'
-          ? `<div class="note-strip is-moss">
-              <strong>Practical note on hair loss:</strong> Daily habits you control immediately are sleep (${member.sleepGoalHours || 7.5}+ hours), regular exercise, adequate protein and iron, and consistent gentle scalp care. If shedding or thinning has continued for months, book one visit with a qualified dermatologist to identify the root cause, then track their prescribed routine here.
-            </div>`
-          : ''
-      }
-
-      <div class="split-3">
-        <section class="sheet">
-          <div class="section-head">
-            <h2 class="section-title">Daily exercise</h2>
-            ${workout.done ? '<span class="status-label is-done">Logged</span>' : ''}
-          </div>
-          <div class="form-stack">
-            <div class="field">
-              <label for="workoutTypeInput">Session</label>
-              <input id="workoutTypeInput" class="input" value="${esc(workout.type || '')}" placeholder="Walk, pushups, gym, yoga" />
-            </div>
-            <div class="field">
-              <label for="workoutMinInput">Minutes</label>
-              <input id="workoutMinInput" type="number" class="input" value="${workout.minutes || 30}" min="5" max="180" />
-            </div>
-            <button class="btn-moss" data-action="log-workout">${workout.done ? 'Update workout' : 'Log exercise'}</button>
-          </div>
-        </section>
-
-        <section class="sheet">
-          <div class="section-head">
-            <h2 class="section-title">Hydration</h2>
-            <span class="status-label">${log.water || 0} of ${waterGoal}</span>
-          </div>
-          <p class="section-note">Tap the glass count reached so far today.</p>
-          <div class="water-strip">
-            ${Array.from({ length: waterGoal }, (_, i) => {
-              const filled = i < (log.water || 0);
-              return `<button class="water-pip ${filled ? 'filled' : ''}" data-action="set-water" data-count="${i + 1}" aria-label="Log ${i + 1} glasses">${i + 1}</button>`;
-            }).join('')}
-          </div>
-        </section>
-
-        <section class="sheet">
-          <div class="section-head">
-            <h2 class="section-title">Sleep recovery</h2>
-            <span class="status-label">Goal ${member.sleepGoalHours || 7.5}h</span>
-          </div>
-          <div class="form-stack">
-            <div class="field">
-              <label for="sleepInput">Hours slept last night</label>
-              <input id="sleepInput" type="number" step="0.5" min="0" max="16" class="input" value="${log.sleepHours ?? ''}" placeholder="7.5" />
-            </div>
-            <button class="btn-outline" data-action="save-sleep">Save sleep</button>
-          </div>
-        </section>
-      </div>
-
-      <section class="sheet">
-        <div class="section-head">
+      <!-- Compact 14-day Consistency Strip -->
+      <section class="panel">
+        <div class="panel-head">
           <div>
-            <h2 class="section-title">Fourteen-day consistency</h2>
-            <p class="section-note">Tap today’s outlined column to check off any habit for ${esc(member.name)}.</p>
+            <h2 class="panel-title">14-day consistency</h2>
+            <p class="panel-sub">Tap today’s highlighted box to check off a habit.</p>
           </div>
-          <button class="btn-outline btn-sm" data-action="open-modal" data-modal="habit">Add habit</button>
+          <button class="btn-secondary btn-xs" data-action="open-modal" data-modal="healthCheck">Weekly check-in</button>
         </div>
         <div style="overflow-x:auto;">
-          <table class="consistency-table">
+          <table class="heat-grid">
             <thead>
               <tr>
                 <th>Habit</th>
-                ${days.map((d) => `<th>${d.slice(8)}</th>`).join('')}
+                ${days14.map((d) => `<th>${d.slice(8)}</th>`).join('')}
                 <th>Run</th>
-                <th></th>
               </tr>
             </thead>
             <tbody>
               ${activeHabits
                 .map((h) => {
-                  const hStreak = S.getHabitStreak(state, h.id, todayKey, activeMember);
+                  const run = S.getHabitStreak(state, h.id, todayKey, activeMember);
                   return `
                     <tr>
                       <td>${esc(h.title)}</td>
-                      ${days
+                      ${days14
                         .map((d) => {
                           const hit = Boolean(member.dailyLogs[d] && member.dailyLogs[d].habitsDone && member.dailyLogs[d].habitsDone[h.id]);
-                          const isToday = d === todayKey;
-                          return `<td><div class="day-cell ${hit ? 'hit' : ''} ${isToday ? 'is-today' : ''}" ${isToday ? `data-action="toggle-habit" data-id="${esc(h.id)}"` : ''} title="${d}"></div></td>`;
+                          const isT = d === todayKey;
+                          return `<td><div class="heat-dot ${hit ? 'hit' : ''} ${isT ? 'today' : ''}" ${isT ? `data-action="toggle-habit" data-id="${esc(h.id)}"` : ''} title="${d}"></div></td>`;
                         })
                         .join('')}
-                      <td>${hStreak}d</td>
-                      <td><button class="btn-danger btn-sm icon-only" data-action="delete-habit" data-id="${esc(h.id)}" aria-label="Remove habit">${ICON_X}</button></td>
+                      <td>${run}d</td>
                     </tr>
                   `;
                 })
@@ -897,343 +745,364 @@
           </table>
         </div>
       </section>
-
-      <section class="sheet">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">Weekly health notes</h2>
-            <p class="section-note">Track energy, sleep, and hair or wellness notes once a week.</p>
-          </div>
-          <button class="btn-outline btn-sm" data-action="open-modal" data-modal="healthCheck">Add check-in</button>
-        </div>
-        <div class="ledger-list">
-          ${
-            (member.healthChecks || []).length
-              ? member.healthChecks
-                  .map(
-                    (c) => `
-                  <div class="ledger-row">
-                    <div class="row-main">
-                      <div class="row-top">
-                        <span class="row-title">${esc(c.date)}</span>
-                        <span class="status-label">Energy ${c.energy}/5</span>
-                        <span class="status-label">Stress ${c.stress}/5</span>
-                        <span class="status-label">Sleep ${c.sleepAvg}h</span>
-                      </div>
-                      <div class="row-sub">${esc(c.hairNote)}</div>
-                    </div>
-                    <button class="btn-danger btn-sm icon-only" data-action="delete-health-check" data-id="${esc(c.id)}" aria-label="Delete check-in">${ICON_X}</button>
-                  </div>
-                `
-                  )
-                  .join('')
-              : '<div class="empty-note">No weekly check-ins recorded yet.</div>'
-          }
-        </div>
-      </section>
     `;
   }
 
-  function renderCashflowView() {
+  // ---- SPACE 2: WORK (Forms & Loans + Web Work + Monthly Wealth) ----
+
+  function renderWorkView() {
     const cur = (state.settings && state.settings.currency) || '₹';
     const wealth = S.getWealthSummary(state);
-    const items = state.cashflowTasks || [];
-    const filtered = cashflowFilter === 'all' ? items : items.filter((i) => i.status === cashflowFilter);
-    const nextAction = { pending: 'Start', doing: 'Finish', done: 'Mark paid' };
-    const statusText = { pending: 'Pending', doing: 'In progress', done: 'Completed', paid: 'Paid' };
+    const allCash = state.cashflowTasks || [];
+    const filteredCash =
+      cashflowFilter === 'active'
+        ? allCash.filter((t) => t.status !== 'paid')
+        : cashflowFilter === 'paid'
+          ? allCash.filter((t) => t.status === 'paid')
+          : allCash;
 
-    return `
-      <header class="view-header">
-        <div>
-          <h1 class="view-title">Forms and loan payments</h1>
-          <p class="view-subtitle">Shared client filings and loan payment queue. Both of you can update progress and mark fees paid.</p>
-        </div>
-        <div class="header-metrics">
-          <div class="metric-pair">
-            <span class="metric-num" style="color:var(--moss);">${esc(S.formatMoney(wealth.cashflowPaid, cur))}</span>
-            <span class="metric-label">Collected</span>
-          </div>
-          <div class="metric-pair">
-            <span class="metric-num" style="color:var(--ochre);">${esc(S.formatMoney(wealth.cashflowPending, cur))}</span>
-            <span class="metric-label">Pending</span>
-          </div>
-        </div>
-      </header>
-
-      <section class="sheet">
-        <div class="section-head">
-          <div class="filter-strip">
-            ${[
-              { id: 'all', label: 'All' },
-              { id: 'pending', label: 'Pending' },
-              { id: 'doing', label: 'In progress' },
-              { id: 'done', label: 'Completed' },
-              { id: 'paid', label: 'Paid' },
-            ]
-              .map(
-                (f) => `<button class="filter-btn ${cashflowFilter === f.id ? 'active' : ''}" data-action="filter-cashflow" data-filter="${f.id}">${f.label}</button>`
-              )
-              .join('')}
-          </div>
-          <div style="display:flex; gap:8px;">
-            <button class="btn-outline btn-sm" data-action="goto-view" data-view="autopilot">Recurring clients</button>
-            <button class="btn-accent btn-sm" data-action="open-modal" data-modal="cashflow">Add task</button>
-          </div>
-        </div>
-
-        <div class="ledger-list">
-          ${
-            filtered.length
-              ? filtered
-                  .map(
-                    (t) => `
-                  <div class="ledger-row ${t.status === 'paid' ? 'is-done' : ''}">
-                    <div class="row-main">
-                      <div class="row-top">
-                        <span class="row-title">${esc(t.title)}</span>
-                        <span class="status-label is-${esc(t.status)}">${statusText[t.status] || t.status}</span>
-                      </div>
-                      <div class="row-sub">
-                        ${esc(t.client || 'No client name')}${t.dueDate ? ` — due ${esc(t.dueDate)}` : ''}${t.notes ? ` — ${esc(t.notes)}` : ''}
-                      </div>
-                    </div>
-                    <div class="row-right">
-                      <span class="money-col ${t.status === 'paid' ? 'is-paid' : 'is-pending'}">${esc(S.formatMoney(t.amount, cur))}</span>
-                      ${t.status !== 'paid' ? `<button class="btn-outline btn-sm" data-action="advance-cashflow" data-id="${esc(t.id)}">${nextAction[t.status]}</button>` : ''}
-                      <button class="btn-danger btn-sm icon-only" data-action="delete-cashflow" data-id="${esc(t.id)}" aria-label="Delete task">${ICON_X}</button>
-                    </div>
-                  </div>
-                `
-                  )
-                  .join('')
-              : '<div class="empty-note">No tasks match this filter.</div>'
-          }
-        </div>
-      </section>
-    `;
-  }
-
-  function renderCareerView() {
-    const cur = (state.settings && state.settings.currency) || '₹';
-    const wealth = S.getWealthSummary(state);
     const fixes = state.webFixes || [];
     const projects = state.webProjects || [];
-    const nextFixAction = { todo: 'Start', doing: 'Finish', done: 'Mark paid' };
-    const statusText = { todo: 'To do', doing: 'In progress', done: 'Completed', paid: 'Paid' };
+    const nextCashBtn = { pending: 'Start', doing: 'Finish', done: 'Mark paid' };
+    const nextFixBtn = { todo: 'Start', doing: 'Finish', done: 'Mark paid' };
 
     return `
-      <header class="view-header">
+      <div class="page-intro">
         <div>
-          <h1 class="view-title">Web work</h1>
-          <p class="view-subtitle">Fast one-day fixes and full website projects broken into checkable milestones.</p>
+          <h1 class="page-title">Work &amp; income</h1>
+          <p class="page-sub">Forms, loan payments, one-day web fixes, and full website projects in one place.</p>
         </div>
-        <div class="header-metrics">
-          <div class="metric-pair">
-            <span class="metric-num" style="color:var(--moss);">${esc(S.formatMoney(wealth.fixesPaid + wealth.projectsPaid, cur))}</span>
-            <span class="metric-label">Collected</span>
+        <div class="stat-strip">
+          <div class="stat-item">
+            <span class="stat-val" style="color:var(--mint);">${esc(S.formatMoney(wealth.totalEarned, cur))}</span>
+            <span class="stat-lbl">Collected (${wealth.goalPct}%)</span>
           </div>
-          <div class="metric-pair">
-            <span class="metric-num">${esc(S.formatMoney(wealth.fixesPending + wealth.projectsPending, cur))}</span>
-            <span class="metric-label">In pipeline</span>
+          <div class="stat-item">
+            <span class="stat-val" style="color:var(--amber);">${esc(S.formatMoney(wealth.totalPipeline, cur))}</span>
+            <span class="stat-lbl">Pipeline</span>
           </div>
         </div>
-      </header>
+      </div>
 
-      <div class="split-2">
-        <section class="sheet">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">One-day fixes</h2>
-              <p class="section-note">Short client fixes with quick turnaround.</p>
-            </div>
-            <button class="btn-accent btn-sm" data-action="open-modal" data-modal="webFix">Add fix</button>
+      <!-- Monthly Wealth Progress -->
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">Monthly goal: ${esc(S.formatMoney(wealth.totalEarned, cur))} of ${esc(S.formatMoney(wealth.goal, cur))}</h2>
+            <p class="panel-sub">Forms &amp; loans: ${esc(S.formatMoney(wealth.cashflowPaid, cur))} | Quick fixes: ${esc(S.formatMoney(wealth.fixesPaid, cur))} | Projects: ${esc(S.formatMoney(wealth.projectsPaid, cur))}</p>
           </div>
-          <div class="ledger-list">
+          <span class="badge badge-mint">${wealth.goalPct}%</span>
+        </div>
+        <div class="bar-track" style="height:8px;"><div class="bar-fill" style="width:${wealth.goalPct}%"></div></div>
+      </section>
+
+      <div class="grid-2">
+        <!-- Forms & Loan Payments -->
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">Forms &amp; loan payments</h2>
+              <p class="panel-sub">Pending: ${esc(S.formatMoney(wealth.cashflowPending, cur))}</p>
+            </div>
+            <button class="btn-primary btn-xs" data-action="open-modal" data-modal="cashflow">Add task</button>
+          </div>
+
+          <div class="seg-tabs">
+            ${[
+              { id: 'active', label: 'Active' },
+              { id: 'all', label: 'All' },
+              { id: 'paid', label: 'Paid' },
+            ]
+              .map((f) => `<button class="seg-btn ${cashflowFilter === f.id ? 'active' : ''}" data-action="filter-cashflow" data-filter="${f.id}">${f.label}</button>`)
+              .join('')}
+          </div>
+
+          <div class="list">
             ${
-              fixes.length
-                ? fixes
+              filteredCash.length
+                ? filteredCash
                     .map(
-                      (f) => `
-                    <div class="ledger-row ${f.status === 'paid' ? 'is-done' : ''}">
-                      <div class="row-main">
-                        <div class="row-top">
-                          <span class="row-title">${esc(f.title)}</span>
-                          <span class="status-label is-${esc(f.status)}">${statusText[f.status] || f.status}</span>
+                      (t) => `
+                    <div class="row ${t.status === 'paid' ? 'is-done' : ''}">
+                      <div class="row-body">
+                        <div class="row-title">
+                          <span>${esc(t.title)}</span>
+                          <span class="badge ${t.status === 'paid' ? 'badge-mint' : t.status === 'doing' ? 'badge-iris' : 'badge-amber'}">${esc(t.status)}</span>
                         </div>
-                        <div class="row-sub">${esc(f.client || 'Client')}${f.dueDate ? ` — due ${esc(f.dueDate)}` : ''}${f.notes ? ` — ${esc(f.notes)}` : ''}</div>
+                        <div class="row-sub">${esc(t.client || 'Client')}${t.dueDate ? ` — due ${esc(t.dueDate)}` : ''}</div>
                       </div>
-                      <div class="row-right">
-                        <span class="money-col ${f.status === 'paid' ? 'is-paid' : ''}">${esc(S.formatMoney(f.amount, cur))}</span>
-                        ${f.status !== 'paid' ? `<button class="btn-outline btn-sm" data-action="advance-fix" data-id="${esc(f.id)}">${nextFixAction[f.status]}</button>` : ''}
-                        <button class="btn-danger btn-sm icon-only" data-action="delete-fix" data-id="${esc(f.id)}" aria-label="Delete fix">${ICON_X}</button>
+                      <div class="row-end">
+                        <span class="money ${t.status === 'paid' ? 'money-mint' : 'money-amber'}">${esc(S.formatMoney(t.amount, cur))}</span>
+                        ${t.status !== 'paid' ? `<button class="btn-secondary btn-xs" data-action="advance-cashflow" data-id="${esc(t.id)}">${nextCashBtn[t.status]}</button>` : ''}
+                        <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-cashflow" data-id="${esc(t.id)}" aria-label="Delete">${ICON_X}</button>
                       </div>
                     </div>
                   `
                     )
                     .join('')
-                : '<div class="empty-note">No one-day fixes queued right now.</div>'
+                : '<div class="empty-box">No tasks here. Add a form filing or set up recurring loan clients in Autopilot.</div>'
             }
           </div>
         </section>
 
-        <section class="sheet">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">Full projects</h2>
-              <p class="section-note">Ship one concrete milestone at a time.</p>
+        <!-- Web Work: Quick Fixes + Full Projects -->
+        <div class="stack">
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">One-day web fixes</h2>
+                <p class="panel-sub">Fast turnaround jobs.</p>
+              </div>
+              <button class="btn-primary btn-xs" data-action="open-modal" data-modal="webFix">Add fix</button>
             </div>
-            <button class="btn-accent btn-sm" data-action="open-modal" data-modal="webProject">New project</button>
-          </div>
-          <div>
-            ${
-              projects.length
-                ? projects
-                    .map((p) => {
-                      const ms = p.milestones || [];
-                      const doneCount = ms.filter((m) => m.done).length;
-                      const pct = ms.length ? Math.round((doneCount / ms.length) * 100) : 0;
-                      return `
-                        <div class="project-block">
-                          <div class="section-head">
-                            <div>
-                              <div class="row-title">${esc(p.name)}</div>
-                              <div class="row-sub">${esc(p.client || 'Client')} — paid ${esc(S.formatMoney(p.paidAmount, cur))} of ${esc(S.formatMoney(p.budget, cur))}${p.deadline ? ` — target ${esc(p.deadline)}` : ''}</div>
-                            </div>
-                            <div class="row-right">
-                              <button class="btn-outline btn-sm" data-action="add-project-payment" data-id="${esc(p.id)}">Record payment</button>
-                              <button class="btn-danger btn-sm icon-only" data-action="delete-project" data-id="${esc(p.id)}" aria-label="Delete project">${ICON_X}</button>
-                            </div>
+            <div class="list">
+              ${
+                fixes.length
+                  ? fixes
+                      .map(
+                        (f) => `
+                      <div class="row ${f.status === 'paid' ? 'is-done' : ''}">
+                        <div class="row-body">
+                          <div class="row-title">
+                            <span>${esc(f.title)}</span>
+                            <span class="badge ${f.status === 'paid' ? 'badge-mint' : 'badge-iris'}">${esc(f.status)}</span>
                           </div>
-                          <div>
-                            <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--ink-quiet); margin-bottom:5px;">
-                              <span>${doneCount} of ${ms.length} milestones complete</span>
-                              <span>${pct}%</span>
-                            </div>
-                            <div class="progress-rule"><div class="progress-rule-fill" style="width:${pct}%"></div></div>
-                          </div>
-                          <div class="milestone-list">
-                            ${ms
-                              .map(
-                                (m) => `
-                              <div class="milestone-item ${m.done ? 'done' : ''}">
-                                <button class="check-box ${m.done ? 'checked' : ''}" data-action="toggle-milestone" data-pid="${esc(p.id)}" data-mid="${esc(m.id)}" aria-label="Toggle milestone">${ICON_CHECK}</button>
-                                <span>${esc(m.title)}</span>
+                          <div class="row-sub">${esc(f.client || 'Client')}${f.dueDate ? ` — due ${esc(f.dueDate)}` : ''}</div>
+                        </div>
+                        <div class="row-end">
+                          <span class="money">${esc(S.formatMoney(f.amount, cur))}</span>
+                          ${f.status !== 'paid' ? `<button class="btn-secondary btn-xs" data-action="advance-fix" data-id="${esc(f.id)}">${nextFixBtn[f.status]}</button>` : ''}
+                          <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-fix" data-id="${esc(f.id)}" aria-label="Delete">${ICON_X}</button>
+                        </div>
+                      </div>
+                    `
+                      )
+                      .join('')
+                  : '<div class="empty-box">No one-day fixes queued right now.</div>'
+              }
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Full website projects</h2>
+                <p class="panel-sub">Break big builds into small checkable milestones.</p>
+              </div>
+              <button class="btn-primary btn-xs" data-action="open-modal" data-modal="webProject">New project</button>
+            </div>
+            <div class="list">
+              ${
+                projects.length
+                  ? projects
+                      .map((p) => {
+                        const ms = p.milestones || [];
+                        const done = ms.filter((m) => m.done).length;
+                        const pct = ms.length ? Math.round((done / ms.length) * 100) : 0;
+                        return `
+                          <div class="proj-box">
+                            <div class="panel-head">
+                              <div>
+                                <div style="font-weight:700; font-size:14px;">${esc(p.name)}</div>
+                                <div class="row-sub">${esc(p.client || 'Client')} — paid ${esc(S.formatMoney(p.paidAmount, cur))} / ${esc(S.formatMoney(p.budget, cur))}</div>
                               </div>
-                            `
-                              )
-                              .join('')}
+                              <div class="row-end">
+                                <button class="btn-secondary btn-xs" data-action="add-project-payment" data-id="${esc(p.id)}">+ Payment</button>
+                                <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-project" data-id="${esc(p.id)}" aria-label="Delete">${ICON_X}</button>
+                              </div>
+                            </div>
+                            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+                            <div class="list">
+                              ${ms
+                                .map(
+                                  (m) => `
+                                <div class="ms-row ${m.done ? 'done' : ''}">
+                                  <button class="check-btn ${m.done ? 'checked' : ''}" data-action="toggle-milestone" data-pid="${esc(p.id)}" data-mid="${esc(m.id)}">${ICON_CHECK}</button>
+                                  <span>${esc(m.title)}</span>
+                                </div>
+                              `
+                                )
+                                .join('')}
+                            </div>
+                            <div class="inline-add-bar">
+                              <input class="input" data-ms-input="${esc(p.id)}" placeholder="Add milestone..." style="padding:7px 10px;" />
+                              <button class="btn-secondary btn-xs" data-action="add-milestone" data-pid="${esc(p.id)}">Add</button>
+                            </div>
                           </div>
-                          <div style="display:flex; gap:8px;">
-                            <input class="input" data-ms-input="${esc(p.id)}" placeholder="Add next small milestone" style="padding:7px 10px; font-size:13px;" />
-                            <button class="btn-outline btn-sm" data-action="add-milestone" data-pid="${esc(p.id)}">Add</button>
+                        `;
+                      })
+                      .join('')
+                  : '<div class="empty-box">No full projects yet.</div>'
+              }
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+  }
+
+  // ---- SPACE 3: TOGETHER (Side-by-Side Editable Schedules + Shared Work + Fun) ----
+
+  function renderTogetherView() {
+    const now = new Date();
+    const me = S.getMember(state, 'me');
+    const her = S.getMember(state, 'her');
+    const meGuide = AP.getCurrentGuidance(state, now, 'me');
+    const herGuide = AP.getCurrentGuidance(state, now, 'her');
+
+    const workItems = state.partnerWork || [];
+    const filteredWork = partnerOwnerFilter === 'all' ? workItems : workItems.filter((w) => w.owner === partnerOwnerFilter);
+    const funItems = state.partnerFun || [];
+    const ownerLabel = { me: me.name, her: her.name, both: 'Together' };
+    const nextWorkBtn = { todo: 'Start', doing: 'Done', done: 'Reopen' };
+
+    function renderSchedulePanel(member, guide) {
+      const otherId = member.id === 'me' ? 'her' : 'me';
+      const otherName = S.getMember(state, otherId).name;
+      const blocks = guide.schedule || [];
+      return `
+        <section class="panel">
+          <div class="panel-head">
+            <div style="display:flex; align-items:center; gap:9px;">
+              <span class="avatar avatar-${member.id}">${esc((member.name || 'U').slice(0, 1).toUpperCase())}</span>
+              <div>
+                <h2 class="panel-title">${esc(member.name)}’s schedule</h2>
+                <p class="panel-sub">Now: ${esc(guide.headline)}</p>
+              </div>
+            </div>
+            <button class="btn-secondary btn-xs" data-action="open-schedule-modal" data-member="${member.id}">+ Detailed</button>
+          </div>
+
+          <div class="list">
+            ${
+              blocks.length
+                ? blocks
+                    .map((b, idx) => {
+                      const isNow = idx === guide.slotIndex;
+                      return `
+                        <div class="sched-row ${isNow ? 'is-now' : ''}">
+                          <span class="sched-time">${esc(b.time)}</span>
+                          <div class="row-body">
+                            <div class="row-title">
+                              <span>${esc(b.title)}</span>
+                              ${isNow ? '<span class="badge badge-iris">Now</span>' : ''}
+                            </div>
+                            ${b.note ? `<div class="row-sub">${esc(b.note)}</div>` : ''}
+                          </div>
+                          <div class="row-end">
+                            <button class="btn-secondary btn-xs" data-action="edit-schedule-block" data-member="${member.id}" data-id="${esc(b.id)}">Edit</button>
+                            <button class="btn-ghost btn-xs" data-action="copy-schedule-block" data-from="${member.id}" data-to="${otherId}" data-id="${esc(b.id)}" title="Copy to ${esc(otherName)}">Copy</button>
+                            <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-schedule-block" data-member="${member.id}" data-id="${esc(b.id)}" aria-label="Delete">${ICON_X}</button>
                           </div>
                         </div>
                       `;
                     })
                     .join('')
-                : '<div class="empty-note">No active projects yet.</div>'
+                : '<div class="empty-box">No blocks yet. Add one below.</div>'
             }
           </div>
-        </section>
-      </div>
-    `;
-  }
 
-  function renderPartnerView() {
-    const meName = S.getMember(state, 'me').name;
-    const herName = S.getMember(state, 'her').name;
-    const workItems = state.partnerWork || [];
-    const filteredWork = partnerOwnerFilter === 'all' ? workItems : workItems.filter((w) => w.owner === partnerOwnerFilter);
-    const funItems = state.partnerFun || [];
-    const ownerLabel = { me: meName, her: herName, both: 'Together' };
-    const nextWorkAction = { todo: 'Start', doing: 'Finish', done: 'Reopen' };
+          <!-- Instant Inline Add (No modal needed!) -->
+          <form class="inline-add-bar" data-inline-sched="${member.id}">
+            <input type="time" class="input" name="time" value="18:00" required style="width:108px; padding:7px 8px;" />
+            <input class="input" name="title" placeholder="Quick add to ${esc(member.name)}’s day..." required style="flex:1; padding:7px 10px;" />
+            <button type="submit" class="btn-primary btn-xs">Add</button>
+          </form>
+        </section>
+      `;
+    }
 
     return `
-      <header class="view-header">
+      <div class="page-intro">
         <div>
-          <h1 class="view-title">${esc(meName)} and ${esc(herName)}</h1>
-          <p class="view-subtitle">Keep work responsibilities crisp during work hours and protect genuine fun time together.</p>
+          <h1 class="page-title">${esc(me.name)} &amp; ${esc(her.name)}</h1>
+          <p class="page-sub">See and edit each other’s schedules live, coordinate shared work, and protect fun time.</p>
         </div>
-        <button class="btn-outline" data-action="goto-view" data-view="schedules">Compare schedules</button>
-      </header>
+        <button class="btn-primary" data-action="open-schedule-modal" data-member="both">+ Add to both schedules</button>
+      </div>
 
-      <div class="split-2">
-        <section class="sheet">
-          <div class="section-head">
+      <!-- Side-by-Side Editable Schedules -->
+      <div class="grid-2">
+        ${renderSchedulePanel(me, meGuide)}
+        ${renderSchedulePanel(her, herGuide)}
+      </div>
+
+      <!-- Shared Work + Fun Plans -->
+      <div class="grid-2">
+        <section class="panel">
+          <div class="panel-head">
             <div>
-              <h2 class="section-title">Work together</h2>
-              <p class="section-note">Assign tasks clearly so neither of you has to guess.</p>
+              <h2 class="panel-title">Work together</h2>
+              <p class="panel-sub">Clear task ownership during work hours.</p>
             </div>
-            <button class="btn-accent btn-sm" data-action="open-modal" data-modal="partnerWork">Add task</button>
+            <button class="btn-primary btn-xs" data-action="open-modal" data-modal="partnerWork">Add task</button>
           </div>
-          <div class="filter-strip">
+          <div class="seg-tabs">
             ${[
               { id: 'all', label: 'All' },
-              { id: 'me', label: meName },
-              { id: 'her', label: herName },
+              { id: 'me', label: me.name },
+              { id: 'her', label: her.name },
               { id: 'both', label: 'Together' },
             ]
-              .map(
-                (f) => `<button class="filter-btn ${partnerOwnerFilter === f.id ? 'active' : ''}" data-action="filter-partner" data-filter="${f.id}">${esc(f.label)}</button>`
-              )
+              .map((f) => `<button class="seg-btn ${partnerOwnerFilter === f.id ? 'active' : ''}" data-action="filter-partner" data-filter="${f.id}">${esc(f.label)}</button>`)
               .join('')}
           </div>
-          <div class="ledger-list">
+          <div class="list">
             ${
               filteredWork.length
                 ? filteredWork
                     .map(
                       (w) => `
-                    <div class="ledger-row ${w.status === 'done' ? 'is-done' : ''}">
-                      <div class="row-main">
-                        <div class="row-top">
-                          <span class="row-title">${esc(w.title)}</span>
-                          <span class="status-label">${esc(ownerLabel[w.owner] || w.owner)}</span>
+                    <div class="row ${w.status === 'done' ? 'is-done' : ''}">
+                      <div class="row-body">
+                        <div class="row-title">
+                          <span>${esc(w.title)}</span>
+                          <span class="badge ${w.owner === 'her' ? 'badge-rose' : w.owner === 'me' ? 'badge-iris' : 'badge-mint'}">${esc(ownerLabel[w.owner] || w.owner)}</span>
                         </div>
                         <div class="row-sub">${w.dueDate ? `Due ${esc(w.dueDate)}` : 'Flexible'}${w.notes ? ` — ${esc(w.notes)}` : ''}</div>
                       </div>
-                      <div class="row-right">
-                        <button class="btn-outline btn-sm" data-action="cycle-partner-work" data-id="${esc(w.id)}">${nextWorkAction[w.status]}</button>
-                        <button class="btn-danger btn-sm icon-only" data-action="delete-partner-work" data-id="${esc(w.id)}" aria-label="Delete task">${ICON_X}</button>
+                      <div class="row-end">
+                        <button class="btn-secondary btn-xs" data-action="cycle-partner-work" data-id="${esc(w.id)}">${nextWorkBtn[w.status]}</button>
+                        <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-partner-work" data-id="${esc(w.id)}" aria-label="Delete">${ICON_X}</button>
                       </div>
                     </div>
                   `
                     )
                     .join('')
-                : '<div class="empty-note">No shared work tasks in this view.</div>'
+                : '<div class="empty-box">No shared tasks in this filter.</div>'
             }
           </div>
         </section>
 
-        <section class="sheet">
-          <div class="section-head">
+        <section class="panel">
+          <div class="panel-head">
             <div>
-              <h2 class="section-title">Dates and fun plans</h2>
-              <p class="section-note">Plan real breaks together with laptops closed.</p>
+              <h2 class="panel-title">Dates &amp; fun plans</h2>
+              <p class="panel-sub">Laptop closed, zero work talk.</p>
             </div>
-            <button class="btn-moss btn-sm" data-action="open-modal" data-modal="partnerFun">Add plan</button>
+            <button class="btn-mint btn-xs" data-action="open-modal" data-modal="partnerFun">Add plan</button>
           </div>
-          <div class="ledger-list">
+          <div class="list">
             ${
               funItems.length
                 ? funItems
                     .map(
                       (f) => `
-                    <div class="ledger-row ${f.done ? 'is-done' : ''}">
-                      <button class="check-box ${f.done ? 'checked' : ''}" data-action="toggle-fun" data-id="${esc(f.id)}" aria-label="Mark plan complete">${ICON_CHECK}</button>
-                      <div class="row-main">
-                        <div class="row-top">
-                          <span class="row-title">${esc(f.title)}</span>
-                          <span class="status-label">${esc(f.when || 'Soon')}</span>
+                    <div class="row ${f.done ? 'is-done' : ''}">
+                      <button class="check-btn ${f.done ? 'checked' : ''}" data-action="toggle-fun" data-id="${esc(f.id)}">${ICON_CHECK}</button>
+                      <div class="row-body">
+                        <div class="row-title">
+                          <span>${esc(f.title)}</span>
+                          <span class="badge badge-rose">${esc(f.when || 'Soon')}</span>
                         </div>
                         ${f.notes ? `<div class="row-sub">${esc(f.notes)}</div>` : ''}
                       </div>
-                      <button class="btn-danger btn-sm icon-only" data-action="delete-fun" data-id="${esc(f.id)}" aria-label="Delete plan">${ICON_X}</button>
+                      <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-fun" data-id="${esc(f.id)}" aria-label="Delete">${ICON_X}</button>
                     </div>
                   `
                     )
                     .join('')
-                : '<div class="empty-note">No dates or outings planned yet.</div>'
+                : '<div class="empty-box">Add a date night, walk, or weekend plan.</div>'
             }
           </div>
         </section>
@@ -1241,54 +1110,53 @@
     `;
   }
 
+  // ---- SPACE 4: AUTOPILOT & SETTINGS ----
+
   function renderAutopilotView() {
     AP.ensureAutopilotState(state);
     const ap = state.autopilot;
     const member = currentMember();
+    const me = S.getMember(state, 'me');
+    const her = S.getMember(state, 'her');
     const cur = (state.settings && state.settings.currency) || '₹';
     const recRules = state.recurringCashflow || [];
-    const logs = (state.autopilotLog || []).slice(0, 12);
+    const meAcc = (authState.accounts || []).find((a) => a.id === 'me') || { id: 'me', name: me.name, username: 'jatin' };
+    const herAcc = (authState.accounts || []).find((a) => a.id === 'her') || { id: 'her', name: her.name, username: 'partner' };
 
     return `
-      <header class="view-header">
+      <div class="page-intro">
         <div>
-          <h1 class="view-title">Autopilot</h1>
-          <p class="view-subtitle">Runs automatically in the cloud for both of you. Spawns recurring clients, plans both daily commitments, and sends scheduled alerts.</p>
+          <h1 class="page-title">Autopilot &amp; settings</h1>
+          <p class="page-sub">Set recurring clients, weekly exercise &amp; hair rotation, reminders, and logins once.</p>
         </div>
-        <div class="header-metrics">
-          <div class="metric-pair">
-            <span class="metric-num" style="color:${ap.enabled ? 'var(--moss)' : 'var(--crimson)'};">${ap.enabled ? 'Active' : 'Paused'}</span>
-            <span class="metric-label">${autopilotStatus.mode === 'cloud' ? 'Cloud scheduled' : 'Local daemon'}</span>
-          </div>
-          <div class="metric-pair">
-            <span class="metric-num">${recRules.filter((r) => r.active !== false).length}</span>
-            <span class="metric-label">Auto-spawn rules</span>
-          </div>
+        <div class="btn-group">
+          <button class="btn-primary btn-xs" data-action="run-autopilot-now">Run Autopilot now</button>
+          ${serverAvailable ? '<button class="btn-secondary btn-xs" data-action="logout">Sign out</button>' : ''}
         </div>
-      </header>
+      </div>
 
-      <div class="split-2">
-        <section class="sheet">
-          <div class="section-head">
+      <div class="grid-2">
+        <section class="panel">
+          <div class="panel-head">
             <div>
-              <h2 class="section-title">Automatic behaviors</h2>
-              <p class="section-note">Last daily plan: ${esc(ap.lastDailyRunDate || 'Pending')}. Last backup: ${esc(ap.lastBackupDate || 'Pending')}.</p>
+              <h2 class="panel-title">Automation switches</h2>
+              <p class="panel-sub">Last run: ${esc(ap.lastDailyRunDate || 'Pending')} | Backup: ${esc(ap.lastBackupDate || 'Pending')}</p>
             </div>
-            <button class="btn-accent btn-sm" data-action="run-autopilot-now">Run now</button>
+            <span class="badge ${ap.enabled ? 'badge-mint' : 'badge-rose'}">${ap.enabled ? 'Active' : 'Paused'}</span>
           </div>
-          <div>
+          <div class="list">
             ${[
-              { key: 'enabled', label: 'Keep Autopilot running', sub: 'Runs on schedule and rolls over both spaces each morning.' },
-              { key: 'autoSpawnRecurring', label: 'Create recurring loans and forms', sub: 'Adds regular client filings ahead of their due date.' },
-              { key: 'autoFillTop3', label: 'Plan three commitments for both', sub: 'Fills each person’s Health, Cashflow, and Focus work each morning.' },
-              { key: 'autoSummarizeYesterday', label: 'Close yesterday’s note automatically', sub: 'Writes a score summary if someone skipped their evening note.' },
-              { key: 'autoBackupDaily', label: 'Save daily backup snapshot', sub: 'Stores a rolling daily backup in private cloud or local storage.' },
+              { key: 'enabled', label: '24/7 Autopilot engine', sub: 'Runs automatically every 15 min in the cloud.' },
+              { key: 'autoSpawnRecurring', label: 'Auto-create monthly loans & forms', sub: 'Spawns regular clients ahead of due dates.' },
+              { key: 'autoFillTop3', label: 'Auto-plan Top 3 for both', sub: 'Fills morning commitments automatically.' },
+              { key: 'autoSummarizeYesterday', label: 'Auto-close yesterday’s log', sub: 'Saves a score summary if skipped.' },
+              { key: 'autoBackupDaily', label: 'Daily cloud/disk backup', sub: 'Rolling 14-day safety snapshots.' },
             ]
               .map(
                 (sw) => `
-              <label class="switch-row">
+              <label class="switch-item">
                 <div>
-                  <div class="row-title">${esc(sw.label)}</div>
+                  <div style="font-weight:600; font-size:13px;">${esc(sw.label)}</div>
                   <div class="row-sub">${esc(sw.sub)}</div>
                 </div>
                 <input type="checkbox" data-action="toggle-ap-flag" data-key="${sw.key}" ${ap[sw.key] ? 'checked' : ''} />
@@ -1298,328 +1166,199 @@
               .join('')}
           </div>
           <div>
-            <button class="btn-outline btn-sm" data-action="test-notify">Send test alert</button>
+            <button class="btn-secondary btn-xs" data-action="test-notify">Send test alert</button>
           </div>
         </section>
 
-        <section class="sheet">
-          <div class="section-head">
+        <section class="panel">
+          <div class="panel-head">
             <div>
-              <h2 class="section-title">Daily reminders and phone alerts</h2>
-              <p class="section-note">Both of you can subscribe to the same free ntfy.sh topic on your phones to get live pings from Cloud Run.</p>
+              <h2 class="panel-title">Phone alerts &amp; reminder times</h2>
+              <p class="panel-sub">Install free ntfy app on both phones and subscribe to your private topic.</p>
             </div>
           </div>
           <form class="form-stack" id="remindersForm">
-            <div>
+            <div class="list">
               ${(ap.reminders || [])
                 .map(
                   (r) => `
-                <div class="reminder-grid-row">
+                <div class="rem-row">
                   <input type="checkbox" name="rem_en_${esc(r.id)}" ${r.enabled ? 'checked' : ''} />
-                  <input type="time" class="input" style="padding:6px 8px;" name="rem_time_${esc(r.id)}" value="${esc(r.time)}" />
-                  <span style="font-size:13.5px; font-weight:500;">${esc(r.title)}</span>
+                  <input type="time" class="input" style="padding:5px 7px;" name="rem_time_${esc(r.id)}" value="${esc(r.time)}" />
+                  <span style="font-size:12.5px; font-weight:500;">${esc(r.title)}</span>
                 </div>
               `
                 )
                 .join('')}
             </div>
-
             <div class="field">
-              <label for="ntfyTopic">Phone notifications (free ntfy.sh topic)</label>
-              <input id="ntfyTopic" class="input" name="ntfyTopic" value="${esc(ap.ntfyTopic || '')}" placeholder="e.g. personaltrack-us-2026" />
+              <label>Free phone push (ntfy.sh topic)</label>
+              <input class="input" name="ntfyTopic" value="${esc(ap.ntfyTopic || '')}" placeholder="e.g. personaltrack-jatin-2026" />
             </div>
             <div class="field">
-              <label for="webhookUrl">External alert link (Discord or Slack webhook)</label>
-              <input id="webhookUrl" class="input" name="webhookUrl" value="${esc(ap.webhookUrl || '')}" placeholder="https://discord.com/api/webhooks/..." />
+              <label>Discord / Slack webhook URL (optional)</label>
+              <input class="input" name="webhookUrl" value="${esc(ap.webhookUrl || '')}" placeholder="https://discord.com/api/webhooks/..." />
             </div>
-            <div>
-              <button type="submit" class="btn-accent">Save schedule</button>
-            </div>
+            <div><button type="submit" class="btn-primary btn-xs">Save alerts</button></div>
           </form>
         </section>
       </div>
 
-      <section class="sheet">
-        <div class="section-head">
+      <!-- Recurring Loan & Form Auto-Spawner -->
+      <section class="panel">
+        <div class="panel-head">
           <div>
-            <h2 class="section-title">Recurring forms and loan clients</h2>
-            <p class="section-note">Enter recurring monthly EMI dates or weekly form batches once.</p>
+            <h2 class="panel-title">Recurring loans &amp; forms</h2>
+            <p class="panel-sub">Add regular monthly EMI clients or weekly form batches once.</p>
           </div>
-          <button class="btn-accent btn-sm" data-action="open-modal" data-modal="recurringCashflow">Add recurring client</button>
+          <button class="btn-primary btn-xs" data-action="open-modal" data-modal="recurringCashflow">Add recurring client</button>
         </div>
-        <div class="ledger-list">
+        <div class="list">
           ${
             recRules.length
               ? recRules
                   .map((r) => {
                     const sched =
                       r.frequency === 'monthly'
-                        ? `Monthly on day ${r.dayOfMonth} (${r.leadDays || 0} days early)`
+                        ? `Monthly on day ${r.dayOfMonth} (${r.leadDays || 0}d early)`
                         : r.frequency === 'weekly'
                           ? `Weekly on ${r.dayOfWeek}`
                           : 'Daily';
                     return `
-                      <div class="ledger-row ${r.active === false ? 'is-done' : ''}">
-                        <div class="row-main">
-                          <div class="row-top">
-                            <span class="row-title">${esc(r.title)}</span>
-                            <span class="status-label ${r.active !== false ? 'is-done' : ''}">${r.active !== false ? 'Active' : 'Paused'}</span>
+                      <div class="row ${r.active === false ? 'is-done' : ''}">
+                        <div class="row-body">
+                          <div class="row-title">
+                            <span>${esc(r.title)}</span>
+                            <span class="badge ${r.active !== false ? 'badge-mint' : ''}">${r.active !== false ? 'Auto' : 'Paused'}</span>
                           </div>
-                          <div class="row-sub">${esc(r.client || 'Client')} — ${esc(sched)}${r.lastSpawnedCycle ? ` — last created ${esc(r.lastSpawnedCycle)}` : ''}</div>
+                          <div class="row-sub">${esc(r.client || 'Client')} — ${esc(sched)}</div>
                         </div>
-                        <div class="row-right">
-                          <span class="money-col">${esc(S.formatMoney(r.amount, cur))}</span>
-                          <button class="btn-outline btn-sm" data-action="toggle-recurring" data-id="${esc(r.id)}">${r.active !== false ? 'Pause' : 'Resume'}</button>
-                          <button class="btn-danger btn-sm icon-only" data-action="delete-recurring" data-id="${esc(r.id)}" aria-label="Delete rule">${ICON_X}</button>
+                        <div class="row-end">
+                          <span class="money">${esc(S.formatMoney(r.amount, cur))}</span>
+                          <button class="btn-secondary btn-xs" data-action="toggle-recurring" data-id="${esc(r.id)}">${r.active !== false ? 'Pause' : 'Resume'}</button>
+                          <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-recurring" data-id="${esc(r.id)}" aria-label="Delete">${ICON_X}</button>
                         </div>
                       </div>
                     `;
                   })
                   .join('')
-              : '<div class="empty-note">No recurring client rules yet.</div>'
+              : '<div class="empty-box">No recurring rules yet.</div>'
           }
         </div>
       </section>
 
-      <section class="sheet">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">${esc(member.name)}’s weekly exercise and care rotation</h2>
-            <p class="section-note">Switch person in the top bar to edit the other person’s weekly rotation.</p>
-          </div>
-        </div>
-        <form class="form-stack" id="weeklyPlanForm">
-          <div class="schedule-grid-row" style="font-size:12.5px; font-weight:600; color:var(--ink-secondary);">
-            <div>Day</div>
-            <div>Exercise plan</div>
-            <div>Care focus</div>
-          </div>
-          ${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-            .map(
-              (day) => `
-            <div class="schedule-grid-row">
-              <strong>${day}</strong>
-              <input class="input" name="wk_${day}" value="${esc(member.weeklyWorkouts[day] || '')}" />
-              <input class="input" name="hr_${day}" value="${esc(member.weeklyCarePlan[day] || '')}" />
-            </div>
-          `
-            )
-            .join('')}
-          <div>
-            <button type="submit" class="btn-moss">Save weekly plan</button>
-          </div>
-        </form>
-      </section>
-
-      <section class="sheet">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">Recent automatic actions</h2>
-            <p class="section-note">Log of tasks created, daily plans generated, and alerts sent.</p>
-          </div>
-        </div>
-        <div class="ledger-list">
-          ${
-            logs.length
-              ? logs
-                  .map(
-                    (entry) => `
-                  <div class="ledger-row">
-                    <div class="row-main">
-                      <div style="font-size:13.5px;">${esc(entry.message)}</div>
-                      <div class="row-sub">${esc(new Date(entry.at).toLocaleString())}</div>
-                    </div>
-                  </div>
-                `
-                  )
-                  .join('')
-              : '<div class="empty-note">No automated actions logged yet.</div>'
-          }
-        </div>
-      </section>
-    `;
-  }
-
-  function renderWealthView() {
-    const cur = (state.settings && state.settings.currency) || '₹';
-    const wealth = S.getWealthSummary(state);
-    const todayKey = todayKeyNow();
-    const member = currentMember();
-    const me = S.getMember(state, 'me');
-    const her = S.getMember(state, 'her');
-
-    const last7 = [];
-    for (let i = 6; i >= 0; i--) {
-      const k = S.shiftDateKey(todayKey, -i);
-      const c = S.getDayCompletion(state, k, activeMember);
-      const dt = new Date(k + 'T00:00:00');
-      const dayLabel = dt.toLocaleDateString(undefined, { weekday: 'short' });
-      last7.push({ key: k, score: c.score, dayLabel, isToday: i === 0 });
-    }
-
-    const meAcc = (authState.accounts || []).find((a) => a.id === 'me') || { id: 'me', name: me.name, username: 'jatin' };
-    const herAcc = (authState.accounts || []).find((a) => a.id === 'her') || { id: 'her', name: her.name, username: 'partner' };
-
-    return `
-      <header class="view-header">
-        <div>
-          <h1 class="view-title">Overview, accounts and backup</h1>
-          <p class="view-subtitle">Shared income progress, seven-day consistency, login passwords, and backups.</p>
-        </div>
-        <div style="display:flex; gap:10px; align-items:center;">
-          ${authState.user ? `<span class="status-label">Signed in as ${esc(authState.user.name)}</span>` : ''}
-          ${serverAvailable ? '<button class="btn-outline btn-sm" data-action="logout">Sign out</button>' : ''}
-        </div>
-      </header>
-
-      <section class="sheet">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">Monthly income goal</h2>
-            <p class="section-note">${esc(S.formatMoney(wealth.totalEarned, cur))} collected toward your ${esc(S.formatMoney(wealth.goal, cur))} target.</p>
-          </div>
-          <span class="status-label is-done">${wealth.goalPct}%</span>
-        </div>
-        <div class="progress-rule" style="height:8px;"><div class="progress-rule-fill" style="width:${wealth.goalPct}%"></div></div>
-        <div class="split-3" style="padding-top:8px;">
-          <div class="metric-pair">
-            <span class="metric-num">${esc(S.formatMoney(wealth.cashflowPaid, cur))}</span>
-            <span class="metric-label">Forms and loans (${esc(S.formatMoney(wealth.cashflowPending, cur))} pending)</span>
-          </div>
-          <div class="metric-pair">
-            <span class="metric-num">${esc(S.formatMoney(wealth.fixesPaid, cur))}</span>
-            <span class="metric-label">One-day fixes (${esc(S.formatMoney(wealth.fixesPending, cur))} pending)</span>
-          </div>
-          <div class="metric-pair">
-            <span class="metric-num">${esc(S.formatMoney(wealth.projectsPaid, cur))}</span>
-            <span class="metric-label">Full projects (${esc(S.formatMoney(wealth.projectsPending, cur))} remaining)</span>
-          </div>
-        </div>
-      </section>
-
-      <div class="split-2">
-        <section class="sheet">
-          <div class="section-head">
+      <!-- Weekly Rotation + Workspace Goals -->
+      <div class="grid-2">
+        <section class="panel">
+          <div class="panel-head">
             <div>
-              <h2 class="section-title">${esc(member.name)}’s last seven days</h2>
-              <p class="section-note">Daily consistency score out of 100.</p>
+              <h2 class="panel-title">${esc(member.name)}’s weekly exercise &amp; care plan</h2>
+              <p class="panel-sub">Switch person in the top bar to edit the other person’s plan.</p>
             </div>
           </div>
-          <div class="week-chart">
-            ${last7
+          <form class="form-stack" id="weeklyPlanForm">
+            ${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
               .map(
-                (d) => `
-              <div class="week-col">
-                <span class="week-val">${d.score}</span>
-                <div class="week-bar-track">
-                  <div class="week-bar-fill ${d.isToday ? 'is-today' : ''}" style="height:${Math.max(4, d.score)}%"></div>
-                </div>
-                <span class="week-day">${esc(d.dayLabel)}</span>
+                (day) => `
+              <div class="day-plan-row">
+                <strong style="font-size:12.5px; color:var(--text-2);">${day}</strong>
+                <input class="input" name="wk_${day}" value="${esc(member.weeklyWorkouts[day] || '')}" placeholder="Exercise" style="padding:7px 9px;" />
+                <input class="input" name="hr_${day}" value="${esc(member.weeklyCarePlan[day] || '')}" placeholder="Hair / self-care" style="padding:7px 9px;" />
               </div>
             `
               )
               .join('')}
-          </div>
-        </section>
-
-        <section class="sheet">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">Workspace goals</h2>
-              <p class="section-note">Currency, monthly target, and ${esc(member.name)}’s daily targets.</p>
-            </div>
-          </div>
-          <form class="form-stack" id="settingsForm">
-            <div class="field-row-2">
-              <div class="field">
-                <label>Currency</label>
-                <select class="select" name="currency">
-                  ${['₹', '$', '€', '£']
-                    .map((c) => `<option value="${c}" ${cur === c ? 'selected' : ''}>${c}</option>`)
-                    .join('')}
-                </select>
-              </div>
-              <div class="field">
-                <label>Monthly income goal</label>
-                <input type="number" class="input" name="monthlyGoal" value="${(state.settings && state.settings.monthlyGoal) || 60000}" />
-              </div>
-            </div>
-            <div class="field-row-2">
-              <div class="field">
-                <label>${esc(member.name)}’s water goal (glasses)</label>
-                <input type="number" min="4" max="20" class="input" name="waterGoalGlasses" value="${member.waterGoalGlasses || 8}" />
-              </div>
-              <div class="field">
-                <label>${esc(member.name)}’s sleep goal (hours)</label>
-                <input type="number" step="0.5" min="5" max="12" class="input" name="sleepGoalHours" value="${member.sleepGoalHours || 7.5}" />
-              </div>
-            </div>
-            <div>
-              <button type="submit" class="btn-accent">Save changes</button>
-            </div>
+            <div><button type="submit" class="btn-mint btn-xs">Save weekly plan</button></div>
           </form>
         </section>
-      </div>
 
-      ${
-        serverAvailable
-          ? `<section class="sheet">
-              <div class="section-head">
-                <div>
-                  <h2 class="section-title">Accounts and passwords</h2>
-                  <p class="section-note">Update names, login usernames, or change either password anytime.</p>
+        <div class="stack">
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Goals &amp; preferences</h2>
+            </div>
+            <form class="form-stack" id="settingsForm">
+              <div class="field-2">
+                <div class="field">
+                  <label>Currency</label>
+                  <select class="select" name="currency">
+                    ${['₹', '$', '€', '£'].map((c) => `<option value="${c}" ${cur === c ? 'selected' : ''}>${c}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Monthly income goal</label>
+                  <input type="number" class="input" name="monthlyGoal" value="${(state.settings && state.settings.monthlyGoal) || 60000}" />
                 </div>
               </div>
-              <div class="split-2">
-                ${[meAcc, herAcc]
-                  .map(
-                    (acc) => `
-                  <form class="form-stack" data-account-form="${acc.id}">
-                    <strong style="font-size:13.5px;">${acc.id === 'me' ? 'Account 1' : 'Account 2'}</strong>
-                    <div class="field-row-2">
-                      <div class="field"><label>Display name</label><input class="input" name="name" required value="${esc(acc.name)}" /></div>
-                      <div class="field"><label>Username</label><input class="input" name="username" required value="${esc(acc.username)}" /></div>
-                    </div>
-                    <div class="field"><label>New password (leave blank to keep current)</label><input type="password" class="input" name="newPassword" minlength="4" placeholder="Enter new password" /></div>
-                    <div><button type="submit" class="btn-outline btn-sm">Update ${esc(acc.name)}</button></div>
-                  </form>
-                `
-                  )
-                  .join('')}
+              <div class="field-2">
+                <div class="field">
+                  <label>${esc(member.name)}’s water goal</label>
+                  <input type="number" min="4" max="20" class="input" name="waterGoalGlasses" value="${member.waterGoalGlasses || 8}" />
+                </div>
+                <div class="field">
+                  <label>${esc(member.name)}’s sleep goal (hrs)</label>
+                  <input type="number" step="0.5" min="5" max="12" class="input" name="sleepGoalHours" value="${member.sleepGoalHours || 7.5}" />
+                </div>
               </div>
-            </section>`
-          : ''
-      }
+              <div><button type="submit" class="btn-primary btn-xs">Save goals</button></div>
+            </form>
+          </section>
 
-      <section class="sheet">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">Data and backup</h2>
-            <p class="section-note">Stored securely in ${autopilotStatus.mode === 'cloud' ? 'your private Google Cloud Storage bucket' : 'data/personaltrack.json'}.</p>
-          </div>
+          ${
+            serverAvailable
+              ? `<section class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2 class="panel-title">Accounts &amp; passwords</h2>
+                      <p class="panel-sub">Signed in as ${esc((authState.user && authState.user.name) || 'Member')}</p>
+                    </div>
+                  </div>
+                  <div class="stack">
+                    ${[meAcc, herAcc]
+                      .map(
+                        (acc) => `
+                      <form class="form-stack" data-account-form="${acc.id}" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+                        <div class="field-2">
+                          <div class="field"><label>Name</label><input class="input" name="name" required value="${esc(acc.name)}" /></div>
+                          <div class="field"><label>Username</label><input class="input" name="username" required value="${esc(acc.username)}" /></div>
+                        </div>
+                        <div style="display:flex; gap:8px;">
+                          <input type="password" class="input" name="newPassword" minlength="4" placeholder="New password (optional)" style="flex:1;" />
+                          <button type="submit" class="btn-secondary btn-xs">Update</button>
+                        </div>
+                      </form>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                </section>`
+              : ''
+          }
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 class="panel-title">Data &amp; reset</h2>
+            </div>
+            <div class="btn-group">
+              ${serverAvailable ? '<button class="btn-secondary btn-xs" data-action="server-backup">Save backup</button>' : ''}
+              <button class="btn-secondary btn-xs" data-action="export-json">Export JSON</button>
+              <button class="btn-secondary btn-xs" data-action="import-json">Import JSON</button>
+              <button class="btn-danger btn-xs" data-action="clear-demo">Clear sample tasks</button>
+            </div>
+          </section>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:10px;">
-          ${serverAvailable ? '<button class="btn-moss" data-action="server-backup">Save backup snapshot</button>' : ''}
-          <button class="btn-outline" data-action="export-json">Export JSON</button>
-          <button class="btn-outline" data-action="import-json">Import JSON</button>
-          <button class="btn-danger" data-action="clear-demo">Clear sample tasks</button>
-        </div>
-      </section>
+      </div>
     `;
   }
 
   function render() {
     applyTheme();
-    updateNavChrome();
+    updateChrome();
 
     if (currentView === 'today') viewContainer.innerHTML = renderTodayView();
-    else if (currentView === 'schedules') viewContainer.innerHTML = renderSchedulesView();
+    else if (currentView === 'work') viewContainer.innerHTML = renderWorkView();
+    else if (currentView === 'together') viewContainer.innerHTML = renderTogetherView();
     else if (currentView === 'autopilot') viewContainer.innerHTML = renderAutopilotView();
-    else if (currentView === 'health') viewContainer.innerHTML = renderHealthView();
-    else if (currentView === 'cashflow') viewContainer.innerHTML = renderCashflowView();
-    else if (currentView === 'career') viewContainer.innerHTML = renderCareerView();
-    else if (currentView === 'partner') viewContainer.innerHTML = renderPartnerView();
-    else if (currentView === 'wealth') viewContainer.innerHTML = renderWealthView();
   }
 
   // ---- MODALS ----
@@ -1629,39 +1368,42 @@
     const herName = S.getMember(state, 'her').name;
     const isEdit = Boolean(existingBlock);
 
-    modalTitle.textContent = isEdit ? 'Edit time block' : 'Add time block';
+    modalTitle.textContent = isEdit ? 'Edit schedule block' : 'Add schedule block';
     modalBody.innerHTML = `
       <form class="form-stack" data-form="scheduleBlock" data-edit-id="${esc(existingBlock ? existingBlock.id : '')}">
         <div class="field">
-          <label>Schedule</label>
+          <label>Who is this for?</label>
           <select class="select" name="targetMember" ${isEdit ? 'disabled' : ''}>
-            <option value="me" ${targetMember === 'me' ? 'selected' : ''}>${esc(meName)}’s schedule</option>
-            <option value="her" ${targetMember === 'her' ? 'selected' : ''}>${esc(herName)}’s schedule</option>
-            ${!isEdit ? `<option value="both" ${targetMember === 'both' ? 'selected' : ''}>Both schedules</option>` : ''}
+            <option value="me" ${targetMember === 'me' ? 'selected' : ''}>${esc(meName)}</option>
+            <option value="her" ${targetMember === 'her' ? 'selected' : ''}>${esc(herName)}</option>
+            ${!isEdit ? `<option value="both" ${targetMember === 'both' ? 'selected' : ''}>Both of us</option>` : ''}
           </select>
           ${isEdit ? `<input type="hidden" name="targetMember" value="${esc(targetMember)}" />` : ''}
         </div>
-        <div class="field-row-2">
+        <div class="field-2">
           <div class="field"><label>Start time</label><input type="time" class="input" name="time" required value="${esc(existingBlock ? existingBlock.time : '10:00')}" /></div>
           <div class="field"><label>End time</label><input type="time" class="input" name="endTime" value="${esc(existingBlock ? existingBlock.endTime || '' : '11:00')}" /></div>
         </div>
         <div class="field"><label>Activity</label><input class="input" name="title" required value="${esc(existingBlock ? existingBlock.title : '')}" placeholder="e.g. Evening walk together" /></div>
         <div class="field">
-          <label>Area</label>
+          <label>Category</label>
           <select class="select" name="area">
             ${[
-              { id: 'health', label: 'Health and exercise' },
-              { id: 'hair', label: 'Hair and self-care' },
-              { id: 'wealth', label: 'Forms and loans' },
-              { id: 'career', label: 'Web work and learning' },
-              { id: 'life', label: 'Partner and fun' },
+              { id: 'health', label: 'Health & exercise' },
+              { id: 'hair', label: 'Hair & self-care' },
+              { id: 'wealth', label: 'Forms & loans' },
+              { id: 'career', label: 'Web work & learning' },
+              { id: 'life', label: 'Partner & fun' },
             ]
               .map((a) => `<option value="${a.id}" ${existingBlock && existingBlock.area === a.id ? 'selected' : ''}>${a.label}</option>`)
               .join('')}
           </select>
         </div>
-        <div class="field"><label>Note</label><input class="input" name="note" value="${esc(existingBlock ? existingBlock.note || '' : '')}" placeholder="Short reminder for this block" /></div>
-        <button type="submit" class="btn-accent">${isEdit ? 'Save block' : 'Add block'}</button>
+        <div class="field"><label>Note</label><input class="input" name="note" value="${esc(existingBlock ? existingBlock.note || '' : '')}" placeholder="Optional short reminder" /></div>
+        <div style="display:flex; gap:8px;">
+          <button type="submit" class="btn-primary" style="flex:1;">${isEdit ? 'Save block' : 'Add block'}</button>
+          ${isEdit ? `<button type="button" class="btn-danger" data-action="delete-schedule-modal" data-member="${esc(targetMember)}" data-id="${esc(existingBlock.id)}">Delete</button>` : ''}
+        </div>
       </form>
     `;
     modalBackdrop.classList.remove('hidden');
@@ -1672,36 +1414,36 @@
     const cur = (state.settings && state.settings.currency) || '₹';
     const meName = S.getMember(state, 'me').name;
     const herName = S.getMember(state, 'her').name;
-    let title = 'Add item';
+    let title = 'Create new';
     let html = '';
 
     if (type === 'quickAdd') {
-      title = 'Create new';
+      title = 'Quick add';
       html = `
-        <div class="field-row-2">
-          <button class="btn-outline" data-action="open-schedule-modal" data-member="both">Shared schedule block</button>
-          <button class="btn-outline" data-action="open-modal" data-modal="cashflow">Form or loan task</button>
-          <button class="btn-outline" data-action="open-modal" data-modal="recurringCashflow">Recurring client</button>
-          <button class="btn-outline" data-action="open-modal" data-modal="webFix">One-day web fix</button>
-          <button class="btn-outline" data-action="open-modal" data-modal="webProject">Full web project</button>
-          <button class="btn-outline" data-action="open-modal" data-modal="habit">Daily habit</button>
-          <button class="btn-outline" data-action="open-modal" data-modal="partnerWork">Shared work task</button>
-          <button class="btn-outline" data-action="open-modal" data-modal="partnerFun">Date or fun plan</button>
+        <div class="field-2">
+          <button class="btn-secondary" data-action="open-schedule-modal" data-member="both">Schedule block (Both)</button>
+          <button class="btn-secondary" data-action="open-modal" data-modal="cashflow">Form / loan task</button>
+          <button class="btn-secondary" data-action="open-modal" data-modal="webFix">One-day web fix</button>
+          <button class="btn-secondary" data-action="open-modal" data-modal="webProject">Full web project</button>
+          <button class="btn-secondary" data-action="open-modal" data-modal="habit">Daily habit</button>
+          <button class="btn-secondary" data-action="open-modal" data-modal="partnerWork">Shared work task</button>
+          <button class="btn-secondary" data-action="open-modal" data-modal="partnerFun">Date / fun plan</button>
+          <button class="btn-secondary" data-action="open-modal" data-modal="recurringCashflow">Recurring client</button>
         </div>
       `;
     } else if (type === 'habit') {
       title = `Add habit for ${currentMember().name}`;
       html = `
         <form class="form-stack" data-form="habit">
-          <div class="field"><label>Habit name</label><input class="input" name="title" required placeholder="Scalp massage and topical routine" /></div>
-          <div class="field-row-2">
+          <div class="field"><label>Habit</label><input class="input" name="title" required placeholder="Scalp massage & routine" /></div>
+          <div class="field-2">
             <div class="field"><label>Area</label>
               <select class="select" name="pillar">
                 <option value="health">Health</option>
-                <option value="hair">Hair and care</option>
+                <option value="hair">Hair &amp; care</option>
                 <option value="wealth">Cashflow</option>
                 <option value="career">Web work</option>
-                <option value="life">Partner and life</option>
+                <option value="life">Partner &amp; life</option>
               </select>
             </div>
             <div class="field"><label>Time of day</label>
@@ -1712,16 +1454,16 @@
               </select>
             </div>
           </div>
-          <div class="field"><label>Short note</label><input class="input" name="note" placeholder="Keep it simple enough to finish daily" /></div>
-          <button type="submit" class="btn-accent">Add habit</button>
+          <div class="field"><label>Note</label><input class="input" name="note" placeholder="Keep it simple enough to do every day" /></div>
+          <button type="submit" class="btn-primary">Add habit</button>
         </form>
       `;
     } else if (type === 'cashflow') {
       title = 'Add form or loan task';
       html = `
         <form class="form-stack" data-form="cashflow">
-          <div class="field"><label>Task</label><input class="input" name="title" required placeholder="Bike loan EMI or passport application" /></div>
-          <div class="field-row-2">
+          <div class="field"><label>Task</label><input class="input" name="title" required placeholder="Bike loan EMI or form filing" /></div>
+          <div class="field-2">
             <div class="field"><label>Client</label><input class="input" name="client" placeholder="Client name" /></div>
             <div class="field"><label>Type</label>
               <select class="select" name="category">
@@ -1731,12 +1473,12 @@
               </select>
             </div>
           </div>
-          <div class="field-row-2">
+          <div class="field-2">
             <div class="field"><label>Fee (${esc(cur)})</label><input type="number" class="input" name="amount" value="500" min="0" /></div>
             <div class="field"><label>Due date</label><input type="date" class="input" name="dueDate" value="${todayKey}" /></div>
           </div>
-          <div class="field"><label>Notes</label><textarea class="textarea" name="notes" placeholder="Documents needed or receipt instructions"></textarea></div>
-          <button type="submit" class="btn-accent">Add task</button>
+          <div class="field"><label>Notes</label><textarea class="textarea" name="notes" placeholder="Docs or receipt details"></textarea></div>
+          <button type="submit" class="btn-primary">Add task</button>
         </form>
       `;
     } else if (type === 'recurringCashflow') {
@@ -1744,7 +1486,7 @@
       html = `
         <form class="form-stack" data-form="recurringCashflow">
           <div class="field"><label>Task name</label><input class="input" name="title" required placeholder="Monthly car loan EMI" /></div>
-          <div class="field-row-2">
+          <div class="field-2">
             <div class="field"><label>Client</label><input class="input" name="client" required placeholder="Client name" /></div>
             <div class="field"><label>Type</label>
               <select class="select" name="category">
@@ -1754,7 +1496,7 @@
               </select>
             </div>
           </div>
-          <div class="field-row-2">
+          <div class="field-2">
             <div class="field"><label>Fee (${esc(cur)})</label><input type="number" class="input" name="amount" value="1500" min="0" /></div>
             <div class="field"><label>Repeats</label>
               <select class="select" name="frequency">
@@ -1764,31 +1506,29 @@
               </select>
             </div>
           </div>
-          <div class="field-row-2">
-            <div class="field"><label>Day of month (1 to 28)</label><input type="number" min="1" max="28" class="input" name="dayOfMonth" value="5" /></div>
-            <div class="field"><label>Weekday (for weekly)</label>
+          <div class="field-2">
+            <div class="field"><label>Day of month (1-28)</label><input type="number" min="1" max="28" class="input" name="dayOfMonth" value="5" /></div>
+            <div class="field"><label>Weekday (if weekly)</label>
               <select class="select" name="dayOfWeek">
                 ${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<option value="${d}">${d}</option>`).join('')}
               </select>
             </div>
           </div>
-          <div class="field"><label>Create task how many days early</label><input type="number" min="0" max="7" class="input" name="leadDays" value="2" /></div>
-          <div class="field"><label>Notes</label><input class="input" name="notes" placeholder="Reference number or receipt steps" /></div>
-          <button type="submit" class="btn-accent">Save recurring client</button>
+          <div class="field"><label>Create how many days early</label><input type="number" min="0" max="7" class="input" name="leadDays" value="2" /></div>
+          <button type="submit" class="btn-primary">Save recurring client</button>
         </form>
       `;
     } else if (type === 'webFix') {
       title = 'Add one-day web fix';
       html = `
         <form class="form-stack" data-form="webFix">
-          <div class="field"><label>Fix description</label><input class="input" name="title" required placeholder="Repair mobile menu and contact form" /></div>
-          <div class="field-row-2">
-            <div class="field"><label>Client</label><input class="input" name="client" placeholder="Client or business name" /></div>
+          <div class="field"><label>Fix description</label><input class="input" name="title" required placeholder="Fix mobile header & contact form" /></div>
+          <div class="field-2">
+            <div class="field"><label>Client</label><input class="input" name="client" placeholder="Client name" /></div>
             <div class="field"><label>Fee (${esc(cur)})</label><input type="number" class="input" name="amount" value="2000" min="0" /></div>
           </div>
           <div class="field"><label>Due date</label><input type="date" class="input" name="dueDate" value="${todayKey}" /></div>
-          <div class="field"><label>Notes</label><textarea class="textarea" name="notes" placeholder="Site URL or repository notes"></textarea></div>
-          <button type="submit" class="btn-accent">Add fix</button>
+          <button type="submit" class="btn-primary">Add fix</button>
         </form>
       `;
     } else if (type === 'webProject') {
@@ -1796,26 +1536,26 @@
       html = `
         <form class="form-stack" data-form="webProject">
           <div class="field"><label>Project name</label><input class="input" name="name" required placeholder="Clinic booking website" /></div>
-          <div class="field-row-2">
+          <div class="field-2">
             <div class="field"><label>Client</label><input class="input" name="client" placeholder="Client name" /></div>
             <div class="field"><label>Target date</label><input type="date" class="input" name="deadline" value="${S.shiftDateKey(todayKey, 14)}" /></div>
           </div>
-          <div class="field-row-2">
+          <div class="field-2">
             <div class="field"><label>Budget (${esc(cur)})</label><input type="number" class="input" name="budget" value="20000" min="0" /></div>
-            <div class="field"><label>Advance received (${esc(cur)})</label><input type="number" class="input" name="paidAmount" value="0" min="0" /></div>
+            <div class="field"><label>Advance paid (${esc(cur)})</label><input type="number" class="input" name="paidAmount" value="0" min="0" /></div>
           </div>
           <div class="field"><label>Milestones (one per line)</label>
-            <textarea class="textarea" name="milestones">Finalize layout and colors&#10;Build core pages&#10;Mobile responsiveness and speed check&#10;Deploy live and collect final payment</textarea>
+            <textarea class="textarea" name="milestones">Finalize layout &amp; colors&#10;Build core pages&#10;Mobile QA &amp; speed check&#10;Deploy live &amp; collect final payment</textarea>
           </div>
-          <button type="submit" class="btn-accent">Create project</button>
+          <button type="submit" class="btn-primary">Create project</button>
         </form>
       `;
     } else if (type === 'partnerWork') {
       title = 'Add shared work task';
       html = `
         <form class="form-stack" data-form="partnerWork">
-          <div class="field"><label>Task</label><input class="input" name="title" required placeholder="Prepare client form checklist" /></div>
-          <div class="field-row-2">
+          <div class="field"><label>Task</label><input class="input" name="title" required placeholder="Organize client documents" /></div>
+          <div class="field-2">
             <div class="field"><label>Owner</label>
               <select class="select" name="owner">
                 <option value="her">${esc(herName)}</option>
@@ -1825,43 +1565,33 @@
             </div>
             <div class="field"><label>Due date</label><input type="date" class="input" name="dueDate" value="${todayKey}" /></div>
           </div>
-          <div class="field"><label>Notes</label><textarea class="textarea" name="notes" placeholder="Clear definition of done"></textarea></div>
-          <button type="submit" class="btn-accent">Add task</button>
+          <div class="field"><label>Notes</label><input class="input" name="notes" placeholder="Clear definition of done" /></div>
+          <button type="submit" class="btn-primary">Add task</button>
         </form>
       `;
     } else if (type === 'partnerFun') {
       title = 'Add date or fun plan';
       html = `
         <form class="form-stack" data-form="partnerFun">
-          <div class="field"><label>Plan</label><input class="input" name="title" required placeholder="Evening coffee walk with phones on silent" /></div>
-          <div class="field-row-2">
-            <div class="field"><label>Type</label>
-              <select class="select" name="category">
-                <option value="date">Date</option>
-                <option value="hangout">Hangout</option>
-                <option value="celebration">Milestone celebration</option>
-                <option value="trip">Weekend outing</option>
-              </select>
-            </div>
+          <div class="field"><label>Plan</label><input class="input" name="title" required placeholder="Coffee walk with phones silent" /></div>
+          <div class="field-2">
             <div class="field"><label>When</label><input class="input" name="when" placeholder="Saturday evening" /></div>
+            <div class="field"><label>Note</label><input class="input" name="notes" placeholder="No work talk" /></div>
           </div>
-          <div class="field"><label>Notes</label><input class="input" name="notes" placeholder="No work talk" /></div>
-          <button type="submit" class="btn-moss">Add plan</button>
+          <button type="submit" class="btn-mint">Add plan</button>
         </form>
       `;
     } else if (type === 'healthCheck') {
       title = `Weekly check-in for ${currentMember().name}`;
       html = `
         <form class="form-stack" data-form="healthCheck">
-          <div class="field-row-2">
-            <div class="field"><label>Energy (1 to 5)</label><input type="number" min="1" max="5" class="input" name="energy" value="4" /></div>
-            <div class="field"><label>Stress (1 to 5)</label><input type="number" min="1" max="5" class="input" name="stress" value="3" /></div>
+          <div class="field-2">
+            <div class="field"><label>Energy (1-5)</label><input type="number" min="1" max="5" class="input" name="energy" value="4" /></div>
+            <div class="field"><label>Stress (1-5)</label><input type="number" min="1" max="5" class="input" name="stress" value="3" /></div>
           </div>
-          <div class="field"><label>Average sleep hours this week</label><input type="number" step="0.5" min="3" max="12" class="input" name="sleepAvg" value="7" /></div>
-          <div class="field"><label>Notes</label>
-            <textarea class="textarea" name="hairNote" required placeholder="Routine consistency, energy, wellness notes"></textarea>
-          </div>
-          <button type="submit" class="btn-moss">Save check-in</button>
+          <div class="field"><label>Avg sleep hours</label><input type="number" step="0.5" min="3" max="12" class="input" name="sleepAvg" value="7" /></div>
+          <div class="field"><label>Hair / health notes</label><textarea class="textarea" name="hairNote" required placeholder="Routine consistency, energy, dermatologist notes"></textarea></div>
+          <button type="submit" class="btn-mint">Save check-in</button>
         </form>
       `;
     }
@@ -1893,22 +1623,26 @@
       log.workout = { done: true, type: member.weeklyWorkouts[dayName] || 'Morning exercise', minutes: 30 };
     }
     if (count > 0) awardXp(xp, target === 'morning' ? 'Morning block completed' : 'Night block completed', activeMember);
-    else showToast(target === 'morning' ? 'Morning habits already completed' : 'Night habits already completed');
-    persistState();
+    else showToast(target === 'morning' ? 'Morning habits already done' : 'Night habits already done');
+    persistState(true);
     render();
   }
 
-  // ---- EVENTS ----
+  // ---- NAVIGATION & GLOBAL EVENTS ----
 
-  document.getElementById('navList').addEventListener('click', (e) => {
-    const btn = e.target.closest('.nav-tab');
+  function handleNavClick(e) {
+    const btn = e.target.closest('[data-view]');
     if (!btn) return;
     currentView = btn.dataset.view;
+    window.scrollTo({ top: 0, behavior: 'instant' });
     render();
-  });
+  }
+
+  document.getElementById('navList').addEventListener('click', handleNavClick);
+  document.getElementById('mobileNavList').addEventListener('click', handleNavClick);
 
   document.getElementById('memberSwitch').addEventListener('click', (e) => {
-    const btn = e.target.closest('.member-btn');
+    const btn = e.target.closest('.person-pill');
     if (!btn) return;
     activeMember = btn.dataset.member === 'her' ? 'her' : 'me';
     render();
@@ -1933,7 +1667,7 @@
   document.getElementById('quickAddBtn').addEventListener('click', () => openModal('quickAdd'));
   document.getElementById('themeToggleBtn').addEventListener('click', () => {
     state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
-    persistState();
+    persistState(true);
     applyTheme();
   });
 
@@ -1944,21 +1678,51 @@
     const todayKey = todayKeyNow();
     const member = currentMember();
 
-    if (action === 'open-modal') {
-      openModal(el.dataset.modal);
+    if (action === 'toggle-pw') {
+      const inp = el.previousElementSibling;
+      if (inp) {
+        const showing = inp.type === 'text';
+        inp.type = showing ? 'password' : 'text';
+        el.textContent = showing ? 'Show' : 'Hide';
+      }
       return;
     }
 
-    if (action === 'open-schedule-modal') {
-      openScheduleModal(el.dataset.member || activeMember, null);
+    if (action === 'open-modal') { openModal(el.dataset.modal); return; }
+    if (action === 'open-schedule-modal') { openScheduleModal(el.dataset.member || activeMember, null); return; }
+    if (action === 'goto-view') { currentView = el.dataset.view || 'today'; render(); return; }
+    if (action === 'switch-member') { activeMember = el.dataset.member === 'her' ? 'her' : 'me'; render(); return; }
+
+    if (action === 'ignite-5m') {
+      const pick = S.getSmallestStarterTask(state, todayKey, activeMember);
+      timer.taskTitle = pick.title;
+      timer.pillar = pick.pillar;
+      timer.totalSeconds = 5 * 60;
+      timer.remainingSeconds = 5 * 60;
+      startTimerInterval();
+      render();
+      showToast(`Started 5 min starter: ${pick.title}`);
       return;
     }
+
+    if (action === 'sweep-morning') { runRoutineSweep('morning'); return; }
+    if (action === 'sweep-night') { runRoutineSweep('night'); return; }
 
     if (action === 'edit-schedule-block') {
       const mId = el.dataset.member === 'her' ? 'her' : 'me';
       const target = S.getMember(state, mId);
       const block = (target.schedule || []).find((b) => b.id === el.dataset.id);
       if (block) openScheduleModal(mId, block);
+      return;
+    }
+
+    if (action === 'delete-schedule-modal') {
+      const target = S.getMember(state, el.dataset.member);
+      target.schedule = (target.schedule || []).filter((b) => b.id !== el.dataset.id);
+      closeModal();
+      persistState(true);
+      render();
+      showToast('Block deleted');
       return;
     }
 
@@ -1969,7 +1733,7 @@
       if (!block) return;
       toM.schedule.push({ ...block, id: S.makeId('sch') });
       toM.schedule = AP.getSortedSchedule(toM);
-      persistState();
+      persistState(true);
       render();
       showToast(`Copied to ${toM.name}’s schedule`);
       return;
@@ -1978,36 +1742,11 @@
     if (action === 'delete-schedule-block') {
       const target = S.getMember(state, el.dataset.member);
       target.schedule = (target.schedule || []).filter((b) => b.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
-      showToast('Time block removed');
+      showToast('Block removed');
       return;
     }
-
-    if (action === 'switch-member') {
-      activeMember = el.dataset.member === 'her' ? 'her' : 'me';
-      render();
-      return;
-    }
-
-    if (action === 'goto-view') {
-      currentView = el.dataset.view || 'today';
-      render();
-      return;
-    }
-
-    if (action === 'now-primary') {
-      const t = el.dataset.type;
-      if (t === 'goto-cashflow') { currentView = 'cashflow'; render(); return; }
-      if (t === 'goto-career') { currentView = 'career'; render(); return; }
-      if (t === 'goto-partner') { currentView = 'partner'; render(); return; }
-      if (t === 'goto-schedules') { currentView = 'schedules'; render(); return; }
-      if (t === 'sweep-morning') { runRoutineSweep('morning'); return; }
-      if (t === 'sweep-night') { runRoutineSweep('night'); return; }
-    }
-
-    if (action === 'sweep-morning') { runRoutineSweep('morning'); return; }
-    if (action === 'sweep-night') { runRoutineSweep('night'); return; }
 
     if (action === 'logout') {
       await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
@@ -2030,14 +1769,14 @@
         delete log.habitsDone[id];
         awardXp(-(habit.xp || 15), '', activeMember);
       }
-      persistState();
+      persistState(true);
       render();
       return;
     }
 
     if (action === 'delete-habit') {
       member.habits = (member.habits || []).filter((h) => h.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
       showToast('Habit removed');
       return;
@@ -2050,17 +1789,7 @@
       const nowDone = !log.top3[doneKey];
       log.top3[doneKey] = nowDone;
       awardXp(nowDone ? 25 : -25, nowDone ? 'Commitment completed' : '', activeMember);
-      persistState();
-      render();
-      return;
-    }
-
-    if (action === 'add-water') {
-      const log = S.ensureDayLog(state, todayKey, activeMember);
-      const goal = member.waterGoalGlasses || 8;
-      log.water = Math.min(20, (log.water || 0) + 1);
-      if (log.water === goal) awardXp(15, 'Daily hydration goal reached', activeMember);
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2069,7 +1798,7 @@
       const count = Number(el.dataset.count) || 1;
       const log = S.ensureDayLog(state, todayKey, activeMember);
       log.water = log.water === count ? count - 1 : count;
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2080,10 +1809,9 @@
       if (Number.isNaN(val) || val < 0 || val > 24) return;
       const log = S.ensureDayLog(state, todayKey, activeMember);
       log.sleepHours = val;
-      if (val >= (member.sleepGoalHours || 7.5)) awardXp(20, 'Sleep saved', activeMember);
-      else showToast('Sleep saved');
-      persistState();
+      persistState(true);
       render();
+      showToast('Sleep logged');
       return;
     }
 
@@ -2093,18 +1821,11 @@
       const log = S.ensureDayLog(state, todayKey, activeMember);
       const wasDone = Boolean(log.workout && log.workout.done);
       log.workout = { done: true, type, minutes };
-      const firstExercise = (member.habits || []).find((h) => h.pillar === 'health' && h.timeOfDay === 'morning');
-      if (firstExercise) log.habitsDone[firstExercise.id] = true;
-      if (!wasDone) awardXp(30, 'Exercise logged', activeMember);
+      const firstEx = (member.habits || []).find((h) => h.pillar === 'health' && h.timeOfDay === 'morning');
+      if (firstEx) log.habitsDone[firstEx.id] = true;
+      if (!wasDone) awardXp(30, 'Workout logged', activeMember);
       else showToast('Workout updated');
-      persistState();
-      render();
-      return;
-    }
-
-    if (action === 'delete-health-check') {
-      member.healthChecks = (member.healthChecks || []).filter((c) => c.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2120,12 +1841,8 @@
     }
 
     if (action === 'timer-toggle') {
-      if (timer.running) {
-        clearInterval(timer.intervalId);
-        timer.running = false;
-      } else {
-        startTimerInterval();
-      }
+      if (timer.running) { clearInterval(timer.intervalId); timer.running = false; }
+      else startTimerInterval();
       render();
       return;
     }
@@ -2148,7 +1865,7 @@
         item.status = order[idx + 1];
         if (item.status === 'done') { item.completedAt = new Date().toISOString(); awardXp(25, 'Task finished'); }
         if (item.status === 'paid') awardXp(20, 'Marked paid');
-        persistState();
+        persistState(true);
         render();
       }
       return;
@@ -2156,7 +1873,7 @@
 
     if (action === 'delete-cashflow') {
       state.cashflowTasks = (state.cashflowTasks || []).filter((t) => t.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2170,7 +1887,7 @@
         item.status = order[idx + 1];
         if (item.status === 'done') awardXp(35, 'Fix finished');
         if (item.status === 'paid') awardXp(20, 'Marked paid');
-        persistState();
+        persistState(true);
         render();
       }
       return;
@@ -2178,7 +1895,7 @@
 
     if (action === 'delete-fix') {
       state.webFixes = (state.webFixes || []).filter((f) => f.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2190,7 +1907,7 @@
       if (!ms) return;
       ms.done = !ms.done;
       awardXp(ms.done ? 30 : -30, ms.done ? 'Milestone completed' : '');
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2204,7 +1921,7 @@
       if (!proj) return;
       proj.milestones = proj.milestones || [];
       proj.milestones.push({ id: S.makeId('ms'), title: text, done: false });
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2218,14 +1935,14 @@
       if (!amt || amt <= 0) return;
       proj.paidAmount = (Number(proj.paidAmount) || 0) + amt;
       awardXp(35, 'Payment recorded');
-      persistState();
+      persistState(true);
       render();
       return;
     }
 
     if (action === 'delete-project') {
       state.webProjects = (state.webProjects || []).filter((p) => p.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2238,14 +1955,14 @@
       const next = { todo: 'doing', doing: 'done', done: 'todo' };
       item.status = next[item.status] || 'todo';
       if (item.status === 'done') awardXp(20, 'Task finished');
-      persistState();
+      persistState(true);
       render();
       return;
     }
 
     if (action === 'delete-partner-work') {
       state.partnerWork = (state.partnerWork || []).filter((w) => w.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2255,14 +1972,14 @@
       if (!item) return;
       item.done = !item.done;
       if (item.done) awardXp(20, 'Plan completed');
-      persistState();
+      persistState(true);
       render();
       return;
     }
 
     if (action === 'delete-fun') {
       state.partnerFun = (state.partnerFun || []).filter((f) => f.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
       return;
     }
@@ -2282,21 +1999,15 @@
         }
       }
       const { actions } = AP.runDailyAutopilot(state, todayKey);
-      persistState();
+      persistState(true);
       render();
       showToast(actions[0] || 'Autopilot is up to date');
       return;
     }
 
     if (action === 'test-notify') {
-      if (serverAvailable) {
-        const res = await fetch('/api/autopilot/test-notify', { method: 'POST' }).catch(() => null);
-        if (res && res.ok) {
-          showToast('Test alert sent');
-          return;
-        }
-      }
-      showToast('Test alert triggered');
+      const res = await fetch('/api/autopilot/test-notify', { method: 'POST' }).catch(() => null);
+      showToast(res && res.ok ? 'Test alert sent' : 'Could not send test alert');
       return;
     }
 
@@ -2304,24 +2015,21 @@
       const rule = (state.recurringCashflow || []).find((r) => r.id === el.dataset.id);
       if (!rule) return;
       rule.active = rule.active === false;
-      persistState();
+      persistState(true);
       render();
-      showToast(rule.active ? 'Rule resumed' : 'Rule paused');
       return;
     }
 
     if (action === 'delete-recurring') {
       state.recurringCashflow = (state.recurringCashflow || []).filter((r) => r.id !== el.dataset.id);
-      persistState();
+      persistState(true);
       render();
-      showToast('Rule removed');
       return;
     }
 
     if (action === 'server-backup') {
       const res = await fetch('/api/backup', { method: 'POST' }).catch(() => null);
-      if (res && res.ok) showToast('Backup snapshot saved');
-      else showToast('Backup failed');
+      showToast(res && res.ok ? 'Backup snapshot saved' : 'Backup failed');
       return;
     }
 
@@ -2337,21 +2045,16 @@
       return;
     }
 
-    if (action === 'import-json') {
-      importFileInput.click();
-      return;
-    }
+    if (action === 'import-json') { importFileInput.click(); return; }
 
     if (action === 'clear-demo') {
-      if (!window.confirm('Clear current tasks in Forms and loans, Web work, and Partner while keeping your habits, schedules, and accounts?')) {
-        return;
-      }
+      if (!window.confirm('Clear current tasks in Work & Together while keeping your schedules, habits, and accounts?')) return;
       state.cashflowTasks = [];
       state.webFixes = [];
       state.webProjects = [];
       state.partnerWork = [];
       state.partnerFun = [];
-      persistState();
+      persistState(true);
       render();
       showToast('Sample tasks cleared');
     }
@@ -2362,105 +2065,147 @@
     if (el.dataset.action === 'toggle-ap-flag') {
       AP.ensureAutopilotState(state);
       state.autopilot[el.dataset.key] = Boolean(el.checked);
-      persistState();
-      updateNavChrome();
+      persistState(true);
+      updateChrome();
       if (currentView === 'autopilot') render();
       showToast('Setting updated');
     }
   });
 
+  // Auto-suggest username on Setup + inline input persistence
   document.addEventListener('input', (e) => {
     const el = e.target;
+    if (el.id === 'setupHerName') {
+      const userInp = document.getElementById('setupHerUser');
+      if (userInp && !userInp.dataset.touched) {
+        userInp.value = el.value.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      }
+      return;
+    }
+    if (el.id === 'setupHerUser') {
+      el.dataset.touched = '1';
+      return;
+    }
+
     const action = el.dataset.action;
     if (!action) return;
 
     if (action === 'edit-top3') {
       const log = S.ensureDayLog(state, todayKeyNow(), activeMember);
       log.top3[el.dataset.key] = el.value;
-      persistState();
+      persistState(false);
       return;
     }
 
     if (action === 'edit-reflection') {
       const log = S.ensureDayLog(state, todayKeyNow(), activeMember);
       log.reflection[el.dataset.field] = el.value;
-      persistState();
+      persistState(false);
     }
   });
 
   document.addEventListener('submit', async (e) => {
     const form = e.target;
 
+    // Fast inline schedule add inside Together
+    if (form.dataset.inlineSched) {
+      e.preventDefault();
+      const mId = form.dataset.inlineSched === 'her' ? 'her' : 'me';
+      const fd = new FormData(form);
+      const title = String(fd.get('title') || '').trim();
+      const time = String(fd.get('time') || '18:00');
+      if (!title) return;
+      const target = S.getMember(state, mId);
+      target.schedule.push({ id: S.makeId('sch'), time, endTime: '', title, area: 'life', note: '' });
+      target.schedule = AP.getSortedSchedule(target);
+      persistState(true);
+      render();
+      showToast(`Added to ${target.name}’s schedule`);
+      return;
+    }
+
     // Auth Setup Form
     if (form.id === 'authSetupForm') {
       e.preventDefault();
-      const fd = new FormData(form);
-      const payload = {
-        me: { name: fd.get('meName'), username: fd.get('meUser'), password: fd.get('mePass') },
-        her: { name: fd.get('herName'), username: fd.get('herUser'), password: fd.get('herPass') },
-      };
-      const res = await fetch('/api/auth/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        renderAuthGate(data.error || 'Could not complete setup.');
-        return;
+      const btn = document.getElementById('setupSubmitBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Creating accounts...'; }
+      try {
+        const fd = new FormData(form);
+        const res = await fetch('/api/auth/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            me: { name: fd.get('meName'), username: fd.get('meUser'), password: fd.get('mePass') },
+            her: { name: fd.get('herName'), username: fd.get('herUser'), password: fd.get('herPass') },
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          renderAuthGate(data.error || 'Could not complete setup.');
+          return;
+        }
+        authState = { ...data, authenticated: true };
+        await loadWorkspaceAfterAuth();
+        showToast('Workspace ready!');
+      } catch {
+        renderAuthGate('Network error — check your connection and try again.');
       }
-      authState = { ...data, authenticated: true };
-      await loadWorkspaceAfterAuth();
-      showToast('Accounts created and signed in');
       return;
     }
 
     // Auth Login Form
     if (form.id === 'authLoginForm') {
       e.preventDefault();
-      const fd = new FormData(form);
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        renderAuthGate(data.error || 'Sign in failed.');
-        return;
+      const btn = document.getElementById('loginSubmitBtn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Signing in...'; }
+      try {
+        const fd = new FormData(form);
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          renderAuthGate(data.error || 'Incorrect username or password.');
+          return;
+        }
+        authState = { ...data, authenticated: true };
+        await loadWorkspaceAfterAuth();
+        showToast(`Welcome back, ${data.user.name}`);
+      } catch {
+        renderAuthGate('Network error — please try again.');
       }
-      authState = { ...data, authenticated: true };
-      await loadWorkspaceAfterAuth();
-      showToast(`Signed in as ${data.user.name}`);
       return;
     }
 
-    // Account Update Form (in Overview)
+    // Account Update Form
     if (form.dataset.accountForm) {
       e.preventDefault();
       const fd = new FormData(form);
       const accountId = form.dataset.accountForm;
-      const res = await fetch('/api/auth/update-account', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          accountId,
-          name: fd.get('name'),
-          username: fd.get('username'),
-          newPassword: fd.get('newPassword'),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || 'Could not update account');
-        return;
+      try {
+        const res = await fetch('/api/auth/update-account', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accountId,
+            name: fd.get('name'),
+            username: fd.get('username'),
+            newPassword: fd.get('newPassword'),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) { showToast(data.error || 'Could not update account'); return; }
+        authState.accounts = data.accounts;
+        const updated = data.accounts.find((a) => a.id === accountId);
+        if (updated) S.getMember(state, accountId).name = updated.name;
+        if (authState.user && authState.user.id === accountId && updated) authState.user.name = updated.name;
+        render();
+        showToast('Account updated');
+      } catch {
+        showToast('Network error updating account');
       }
-      authState.accounts = data.accounts;
-      const updated = data.accounts.find((a) => a.id === accountId);
-      if (updated) S.getMember(state, accountId).name = updated.name;
-      if (authState.user && authState.user.id === accountId && updated) authState.user.name = updated.name;
-      render();
-      showToast('Account updated');
       return;
     }
 
@@ -2472,9 +2217,9 @@
       state.settings.monthlyGoal = Math.max(1000, Number(fd.get('monthlyGoal')) || 60000);
       member.waterGoalGlasses = Math.max(4, Number(fd.get('waterGoalGlasses')) || 8);
       member.sleepGoalHours = Math.max(5, Number(fd.get('sleepGoalHours')) || 7.5);
-      persistState();
+      persistState(true);
       render();
-      showToast('Changes saved');
+      showToast('Goals saved');
       return;
     }
 
@@ -2484,14 +2229,14 @@
       const fd = new FormData(form);
       for (const rem of state.autopilot.reminders || []) {
         rem.enabled = fd.get(`rem_en_${rem.id}`) === 'on';
-        const timeVal = String(fd.get(`rem_time_${rem.id}`) || rem.time).trim();
-        if (/^\d{2}:\d{2}$/.test(timeVal)) rem.time = timeVal;
+        const t = String(fd.get(`rem_time_${rem.id}`) || rem.time).trim();
+        if (/^\d{2}:\d{2}$/.test(t)) rem.time = t;
       }
       state.autopilot.ntfyTopic = String(fd.get('ntfyTopic') || '').trim();
       state.autopilot.webhookUrl = String(fd.get('webhookUrl') || '').trim();
-      persistState();
+      persistState(true);
       render();
-      showToast('Schedule saved');
+      showToast('Alerts saved');
       return;
     }
 
@@ -2503,7 +2248,7 @@
         member.weeklyWorkouts[day] = String(fd.get(`wk_${day}`) || '').trim();
         member.weeklyCarePlan[day] = String(fd.get(`hr_${day}`) || '').trim();
       }
-      persistState();
+      persistState(true);
       render();
       showToast('Weekly plan saved');
       return;
@@ -2538,7 +2283,7 @@
           m.schedule.push({ id: S.makeId('sch'), ...blockData });
           m.schedule = AP.getSortedSchedule(m);
         }
-        showToast(targetVal === 'both' ? 'Added to both schedules' : 'Time block added');
+        showToast(targetVal === 'both' ? 'Added to both schedules' : 'Block added');
       }
     } else if (type === 'habit') {
       member.habits.push({
@@ -2579,7 +2324,7 @@
         leadDays: Math.min(7, Math.max(0, Number(fd.get('leadDays')) || 0)),
         active: true,
         lastSpawnedCycle: null,
-        notes: String(fd.get('notes') || '').trim(),
+        notes: '',
       });
       AP.runDailyAutopilot(state, todayKeyNow());
       showToast('Recurring client saved');
@@ -2591,7 +2336,7 @@
         amount: Math.max(0, Number(fd.get('amount')) || 0),
         dueDate: String(fd.get('dueDate') || ''),
         status: 'todo',
-        notes: String(fd.get('notes') || '').trim(),
+        notes: '',
         createdAt: new Date().toISOString(),
       });
       showToast('Fix added');
@@ -2628,7 +2373,7 @@
       state.partnerFun.unshift({
         id: S.makeId('pf'),
         title: String(fd.get('title') || '').trim(),
-        category: String(fd.get('category') || 'date'),
+        category: 'date',
         when: String(fd.get('when') || 'Soon').trim(),
         done: false,
         notes: String(fd.get('notes') || '').trim(),
@@ -2647,7 +2392,7 @@
     }
 
     closeModal();
-    persistState();
+    persistState(true);
     render();
   });
 
@@ -2659,7 +2404,7 @@
       try {
         const parsed = JSON.parse(String(reader.result));
         state = AP.ensureAutopilotState(S.normalizeState(parsed));
-        persistState();
+        persistState(true);
         render();
         showToast('Backup imported');
       } catch {
@@ -2670,7 +2415,6 @@
     reader.readAsText(file);
   });
 
-  // Boot + live sync every 15s & on tab focus
   initApp().then(() => {
     setInterval(pullLatestIfChanged, 15 * 1000);
     window.addEventListener('focus', pullLatestIfChanged);

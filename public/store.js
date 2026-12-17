@@ -201,7 +201,7 @@
       settings: {
         currency: '₹',
         monthlyGoal: 60000,
-        theme: 'light',
+        theme: 'dark',
         timezone: DEFAULT_TZ,
       },
       members: {
