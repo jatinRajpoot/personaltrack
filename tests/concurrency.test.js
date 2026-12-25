@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { KeyedMutex, LocalStorageDriver } = require('../lib/storage.js');
+const { KeyedMutex, LocalStorageDriver, PostgresStorageDriver, writeJsonAtomic } = require('../lib/storage.js');
 const store = require('../public/store.js');
 const { createServer } = require('../server.js');
 
@@ -92,9 +92,89 @@ describe('KeyedMutex & LocalStorageDriver concurrency', () => {
       assert.equal(remaining.length, 14, 'Backup retention keeps latest 14 files');
       assert.equal(remaining[0], 'backup-05.json');
       assert.equal(remaining[13], 'backup-18.json');
+
+      // Path traversal in saveBackup stays inside backups/
+      const savedPath = await driver.saveBackup('../../escape.json', { ok: true });
+      assert.equal(path.dirname(savedPath), path.join(tmpDir, 'backups'));
+      assert.equal(path.basename(savedPath), 'escape.json');
+      assert.equal(fs.existsSync(path.join(tmpDir, '..', 'escape.json')), false);
+
+      // Failed writeJsonAtomic (e.g. unserializable circular object) cleans up any .tmp file
+      const circular = {};
+      circular.self = circular;
+      await assert.rejects(() => writeJsonAtomic(path.join(tmpDir, 'bad.json'), circular));
+      const leakedTmp = fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'));
+      assert.deepEqual(leakedTmp, [], 'No leaked .tmp files after failed atomic write');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('acquires pg_advisory_xact_lock before SELECT FOR UPDATE in PostgresStorageDriver and destroys broken rollback clients', async () => {
+    const driver = Object.create(PostgresStorageDriver.prototype);
+    driver.mode = 'postgres';
+    driver.mutex = new KeyedMutex();
+    driver.schemaReady = Promise.resolve();
+
+    const calls = [];
+    let releasedArg = 'unset';
+    const fakeClient = {
+      async query(sql) {
+        calls.push(sql.replace(/\s+/g, ' ').trim());
+        if (sql.includes('SELECT data FROM personaltrack_documents')) {
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+      release(err) {
+        releasedArg = err;
+      },
+    };
+    driver.pool = {
+      async connect() {
+        return fakeClient;
+      },
+      async query(sql) {
+        calls.push(sql.replace(/\s+/g, ' ').trim());
+        return { rows: [] };
+      },
+    };
+
+    await driver.updateJson('auth.json', (cur) => {
+      assert.equal(cur, null);
+      return { data: { ok: true }, write: true };
+    });
+
+    assert.equal(calls[0], 'BEGIN');
+    assert.match(calls[1], /pg_advisory_xact_lock\(hashtext\('personaltrack'\), hashtext\(\$1\)\)/);
+    assert.match(calls[2], /SELECT data FROM personaltrack_documents WHERE name = \$1 FOR UPDATE/);
+    assert.match(calls[3], /INSERT INTO personaltrack_documents/);
+    assert.equal(calls[4], 'COMMIT');
+    assert.equal(releasedArg, undefined);
+
+    // Verify deterministic backup pruning SQL includes name tie-breaker
+    calls.length = 0;
+    await driver.saveBackup('b1.json', { ok: true });
+    assert.match(calls[1], /ORDER BY created_at DESC, name DESC/);
+
+    // Verify failed ROLLBACK passes error to client.release(err) so dead socket is evicted
+    const rollbackErr = new Error('connection reset during rollback');
+    const brokenClient = {
+      async query(sql) {
+        if (sql === 'ROLLBACK') throw rollbackErr;
+        if (sql.includes('SELECT data FROM')) return { rows: [] };
+        return { rows: [] };
+      },
+      release(err) {
+        releasedArg = err;
+      },
+    };
+    driver.pool.connect = async () => brokenClient;
+    await assert.rejects(
+      () => driver.updateJson('fail.json', () => { throw new Error('mutator boom'); }),
+      /mutator boom/
+    );
+    assert.equal(releasedArg, rollbackErr);
   });
 });
 

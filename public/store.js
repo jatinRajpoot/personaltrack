@@ -25,6 +25,10 @@
   const MAX_ACTIVITY = 40;
   const HABIT_META_MAX_DAYS = 60;
 
+  function hasOwn(obj, key) {
+    return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
   function parseIsoMs(iso, fallback = 0) {
     if (typeof iso === 'number' && Number.isFinite(iso)) return iso;
     if (!iso || typeof iso !== 'string') return fallback;
@@ -505,7 +509,7 @@
       ? raw.activity
           .map(normalizeActivityItem)
           .filter(Boolean)
-          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+          .sort((a, b) => (parseIsoMs(b.createdAt, 0) - parseIsoMs(a.createdAt, 0)) || String(b.createdAt).localeCompare(String(a.createdAt)))
           .slice(0, MAX_ACTIVITY)
       : [];
 
@@ -529,13 +533,16 @@
     if (!state.meta.tombstones || typeof state.meta.tombstones !== 'object') {
       state.meta.tombstones = {};
     }
-    state.meta.tombstones[String(id)] = Math.floor(Number(at) || Date.now());
+    const key = String(id);
+    const prev = hasOwn(state.meta.tombstones, key) ? Number(state.meta.tombstones[key]) : 0;
+    const next = Math.floor(Number(at) || Date.now());
+    state.meta.tombstones[key] = Number.isFinite(prev) && prev > next ? prev : next;
   }
 
   function clearTombstone(state, id) {
     if (state && state.meta && state.meta.tombstones && id) {
       const key = String(id);
-      const prev = Number(state.meta.tombstones[key]) || 0;
+      const prev = hasOwn(state.meta.tombstones, key) ? (Number(state.meta.tombstones[key]) || 0) : 0;
       delete state.meta.tombstones[key];
       return prev;
     }
@@ -553,7 +560,7 @@
 
     const consider = (item, preferOnTie) => {
       if (!item || !item.id) return;
-      const deadAt = tombstones[item.id] || 0;
+      const deadAt = hasOwn(tombstones, item.id) ? tombstones[item.id] : 0;
       const itemMs = parseIsoMs(item.updatedAt || item.createdAt, 0);
       if (deadAt > 0 && deadAt >= itemMs) return;
 
@@ -590,10 +597,10 @@
     const habitLogMeta = {};
 
     for (const dk of allDates) {
-      const sLogs = (serverMember.habitLogs && serverMember.habitLogs[dk]) || {};
-      const iLogs = (incomingMember.habitLogs && incomingMember.habitLogs[dk]) || {};
-      const sMeta = (serverMember.habitLogMeta && serverMember.habitLogMeta[dk]) || {};
-      const iMeta = (incomingMember.habitLogMeta && incomingMember.habitLogMeta[dk]) || {};
+      const sLogs = hasOwn(serverMember.habitLogs, dk) && serverMember.habitLogs[dk] ? serverMember.habitLogs[dk] : {};
+      const iLogs = hasOwn(incomingMember.habitLogs, dk) && incomingMember.habitLogs[dk] ? incomingMember.habitLogs[dk] : {};
+      const sMeta = hasOwn(serverMember.habitLogMeta, dk) && serverMember.habitLogMeta[dk] ? serverMember.habitLogMeta[dk] : {};
+      const iMeta = hasOwn(incomingMember.habitLogMeta, dk) && incomingMember.habitLogMeta[dk] ? incomingMember.habitLogMeta[dk] : {};
 
       const allHids = new Set([
         ...Object.keys(sLogs),
@@ -604,8 +611,8 @@
 
       for (const hid of allHids) {
         if (!validHabitIds.has(hid)) continue;
-        const sm = sMeta[hid];
-        const im = iMeta[hid];
+        const sm = hasOwn(sMeta, hid) ? sMeta[hid] : undefined;
+        const im = hasOwn(iMeta, hid) ? iMeta[hid] : undefined;
         let done;
         let winMeta = null;
 
@@ -625,15 +632,17 @@
           winMeta = { done, at: sm.at };
         } else {
           // Legacy entries without timestamps: union so neither device loses a checked habit
-          done = Boolean(sLogs[hid] || iLogs[hid]);
+          const sDone = hasOwn(sLogs, hid) ? Boolean(sLogs[hid]) : false;
+          const iDone = hasOwn(iLogs, hid) ? Boolean(iLogs[hid]) : false;
+          done = sDone || iDone;
         }
 
         if (done) {
-          if (!habitLogs[dk]) habitLogs[dk] = {};
+          if (!hasOwn(habitLogs, dk)) habitLogs[dk] = {};
           habitLogs[dk][hid] = true;
         }
         if (winMeta) {
-          if (!habitLogMeta[dk]) habitLogMeta[dk] = {};
+          if (!hasOwn(habitLogMeta, dk)) habitLogMeta[dk] = {};
           habitLogMeta[dk][hid] = winMeta;
         }
       }
@@ -667,7 +676,7 @@
       }
     }
     return Array.from(map.values())
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .sort((a, b) => (parseIsoMs(b.createdAt, 0) - parseIsoMs(a.createdAt, 0)) || String(b.createdAt).localeCompare(String(a.createdAt)))
       .slice(0, MAX_ACTIVITY);
   }
 
@@ -679,7 +688,7 @@
 
     const tombstones = { ...server.meta.tombstones };
     for (const [id, ts] of Object.entries(incoming.meta.tombstones || {})) {
-      if (!tombstones[id] || ts > tombstones[id]) {
+      if (!hasOwn(tombstones, id) || ts > tombstones[id]) {
         tombstones[id] = ts;
       }
     }
@@ -710,7 +719,7 @@
       ...mergedMe.habits.map((h) => h.id),
       ...mergedHer.habits.map((h) => h.id),
     ]) {
-      if (cleanTombstones[liveId]) {
+      if (hasOwn(cleanTombstones, liveId)) {
         delete cleanTombstones[liveId];
       }
     }
@@ -790,7 +799,13 @@
 
   function isHabitDone(state, memberId, habitId, dateKey) {
     const member = getMember(state, memberId);
-    return Boolean(member.habitLogs && member.habitLogs[dateKey] && member.habitLogs[dateKey][habitId]);
+    return Boolean(
+      member.habitLogs &&
+      hasOwn(member.habitLogs, dateKey) &&
+      member.habitLogs[dateKey] &&
+      hasOwn(member.habitLogs[dateKey], habitId) &&
+      member.habitLogs[dateKey][habitId]
+    );
   }
 
   function toggleHabitDone(state, memberId, habitId, dateKey, timestamp = Date.now()) {
@@ -798,17 +813,18 @@
     if (!member.habitLogs || typeof member.habitLogs !== 'object') {
       member.habitLogs = {};
     }
-    if (!member.habitLogs[dateKey] || typeof member.habitLogs[dateKey] !== 'object') {
+    if (!hasOwn(member.habitLogs, dateKey) || !member.habitLogs[dateKey] || typeof member.habitLogs[dateKey] !== 'object') {
       member.habitLogs[dateKey] = {};
     }
     if (!member.habitLogMeta || typeof member.habitLogMeta !== 'object') {
       member.habitLogMeta = {};
     }
-    if (!member.habitLogMeta[dateKey] || typeof member.habitLogMeta[dateKey] !== 'object') {
+    if (!hasOwn(member.habitLogMeta, dateKey) || !member.habitLogMeta[dateKey] || typeof member.habitLogMeta[dateKey] !== 'object') {
       member.habitLogMeta[dateKey] = {};
     }
 
-    const next = !member.habitLogs[dateKey][habitId];
+    const prevDone = hasOwn(member.habitLogs[dateKey], habitId) && Boolean(member.habitLogs[dateKey][habitId]);
+    const next = !prevDone;
     if (next) {
       member.habitLogs[dateKey][habitId] = true;
     } else {
@@ -823,7 +839,13 @@
 
   function getHabitStreak(state, memberId, habitId, todayKey = getDateKey()) {
     const member = getMember(state, memberId);
-    const hasDone = (k) => Boolean(member.habitLogs && member.habitLogs[k] && member.habitLogs[k][habitId]);
+    const hasDone = (k) => Boolean(
+      member.habitLogs &&
+      hasOwn(member.habitLogs, k) &&
+      member.habitLogs[k] &&
+      hasOwn(member.habitLogs[k], habitId) &&
+      member.habitLogs[k][habitId]
+    );
     let cursor = todayKey;
     if (!hasDone(cursor)) {
       cursor = shiftDateKey(todayKey, -1);
@@ -923,6 +945,7 @@
     WISHLIST_CATEGORIES,
     TOMBSTONE_TTL_MS,
     MAX_TOMBSTONES,
+    parseIsoMs,
     normalizeClockTime,
     getDateKey,
     shiftDateKey,

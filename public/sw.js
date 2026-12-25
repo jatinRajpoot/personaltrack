@@ -48,9 +48,29 @@ self.addEventListener('message', (event) => {
   }
 });
 
+function createBgTask(event) {
+  let done;
+  const promise = new Promise((resolve) => { done = resolve; });
+  event.waitUntil(promise);
+  return (work) => Promise.resolve(work).catch(() => {}).finally(() => done());
+}
+
+function isCacheableResponse(res) {
+  return Boolean(res && res.status === 200);
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification && event.notification.data && event.notification.data.url) || '/#habits';
+  const rawUrl = (event.notification && event.notification.data && event.notification.data.url) || '/#habits';
+  let targetUrl = '/#habits';
+  try {
+    const resolved = new URL(rawUrl, self.location.origin);
+    if (resolved.origin === self.location.origin) {
+      targetUrl = `${resolved.pathname}${resolved.search}${resolved.hash}` || '/#habits';
+    }
+  } catch {
+    targetUrl = '/#habits';
+  }
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
@@ -73,11 +93,15 @@ self.addEventListener('notificationclick', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
+  if (req.cache === 'only-if-cached' && req.mode !== 'same-origin') return;
 
   const url = new URL(req.url);
 
   // Never cache API requests or the service worker script itself
-  if (url.origin === self.location.origin && (url.pathname.startsWith('/api/') || url.pathname === '/sw.js')) {
+  if (
+    url.origin === self.location.origin &&
+    (url.pathname === '/api' || url.pathname.startsWith('/api/') || url.pathname === '/sw.js')
+  ) {
     return;
   }
 
@@ -87,9 +111,9 @@ self.addEventListener('fetch', (event) => {
       caches.open(FONT_CACHE).then(async (cache) => {
         const cached = await cache.match(req);
         const networkPromise = fetch(req)
-          .then((res) => {
-            if (res && res.ok) {
-              event.waitUntil(cache.put(req, res.clone()));
+          .then(async (res) => {
+            if (isCacheableResponse(res)) {
+              await cache.put(req, res.clone()).catch(() => {});
             }
             return res;
           })
@@ -108,14 +132,16 @@ self.addEventListener('fetch', (event) => {
 
   // Navigation requests: network-first, fall back to cached app shell on offline or 5xx
   if (req.mode === 'navigate') {
+    const trackBg = createBgTask(event);
     event.respondWith(
       fetch(req)
         .then(async (res) => {
-          if (res && res.ok) {
+          if (isCacheableResponse(res)) {
             const copy = res.clone();
-            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy)));
+            trackBg(caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy)));
             return res;
           }
+          trackBg(Promise.resolve());
           if (res && res.status >= 500) {
             const cache = await caches.open(CACHE_NAME);
             const fallback = (await cache.match('/index.html')) || (await cache.match('/'));
@@ -124,22 +150,29 @@ self.addEventListener('fetch', (event) => {
           return res;
         })
         .catch(async () => {
+          trackBg(Promise.resolve());
           const cache = await caches.open(CACHE_NAME);
-          return (await cache.match('/index.html')) || (await cache.match('/')) || new Response('Offline', { status: 503 });
+          return (
+            (await cache.match('/index.html')) ||
+            (await cache.match('/')) ||
+            new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+          );
         })
     );
     return;
   }
 
   // Same-origin static assets: network-first with cache fallback so Cloud Run deploys show up immediately
+  const trackBg = createBgTask(event);
   event.respondWith(
     fetch(req)
       .then(async (res) => {
-        if (res && res.ok) {
+        if (isCacheableResponse(res)) {
           const copy = res.clone();
-          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)));
+          trackBg(caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)));
           return res;
         }
+        trackBg(Promise.resolve());
         if (res && res.status >= 500) {
           const cache = await caches.open(CACHE_NAME);
           const fallback = (await cache.match(req)) || (await cache.match(url.pathname));
@@ -148,6 +181,7 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(async () => {
+        trackBg(Promise.resolve());
         const cache = await caches.open(CACHE_NAME);
         const cached = (await cache.match(req)) || (await cache.match(url.pathname));
         return cached || new Response('', { status: 504 });

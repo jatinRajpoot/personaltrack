@@ -304,4 +304,59 @@ describe('CRDT 3-way mergeStates()', () => {
     );
     assert.equal(futureWeekly.dueDate, '2027-01-06', 'Future recurrence preserves scheduled cadence across year');
   });
+
+  it('prevents same-millisecond Undo followed by immediate re-delete from resurrecting on merge', () => {
+    const deadAt1 = Date.now() + 5_000; // simulate clock slightly ahead on prior delete
+    const item = store.normalizeWorkItem({
+      id: 'wrk_redelete',
+      title: 'Flaky task',
+      createdAt: '2026-12-25T10:00:00.000Z',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    // Undo after prior tombstone bumps updatedAt to deadAt1 + 1
+    const serverWithUndone = store.createStarterState();
+    store.recordTombstone(serverWithUndone, item.id, deadAt1);
+    const prevDead = store.clearTombstone(serverWithUndone, item.id);
+    const undone = { ...item, updatedAt: store.nextUndoTimestamp(prevDead) };
+    serverWithUndone.workItems.push(undone);
+
+    // Immediate re-delete passes max(now, parseIsoMs(removed.updatedAt))
+    const clientAfterRedelete = store.createStarterState();
+    store.recordTombstone(
+      clientAfterRedelete,
+      undone.id,
+      Math.max(Date.now(), store.parseIsoMs(undone.updatedAt, 0))
+    );
+    // Calling recordTombstone again with an older timestamp must NOT lower the tombstone
+    store.recordTombstone(clientAfterRedelete, undone.id, deadAt1 - 100);
+
+    const merged = store.mergeStates(serverWithUndone, clientAfterRedelete);
+    assert.equal(merged.workItems.some((w) => w.id === item.id), false, 'Re-deleted item must stay deleted');
+    assert.ok(merged.meta.tombstones[item.id] >= store.parseIsoMs(undone.updatedAt, 0));
+  });
+
+  it('sorts activity chronologically across mixed ISO formats and handles prototype-named IDs safely', () => {
+    const merged = store.mergeActivityLists(
+      [
+        store.normalizeActivityItem({ id: 'a_z', type: 'task_assigned', title: 'Exact sec', createdAt: '2026-12-25T10:00:00Z' }),
+        store.normalizeActivityItem({ id: 'a_off', type: 'task_assigned', title: 'Offset newer', createdAt: '2026-12-25T15:30:01+05:30' }),
+      ],
+      [
+        store.normalizeActivityItem({ id: 'a_ms', type: 'task_assigned', title: 'Half sec', createdAt: '2026-12-25T10:00:00.500Z' }),
+      ]
+    );
+    assert.deepEqual(
+      merged.map((a) => a.id),
+      ['a_off', 'a_ms', 'a_z']
+    );
+
+    const s1 = store.createStarterState();
+    s1.members.me.habits.push(store.normalizeHabit({ id: 'toString', title: 'Edge habit' }));
+    store.toggleHabitDone(s1, 'me', 'toString', today, 5000);
+    const s2 = store.createStarterState();
+    const m = store.mergeStates(s1, s2);
+    assert.equal(m.members.me.habits.some((h) => h.id === 'toString'), true);
+    assert.equal(store.isHabitDone(m, 'me', 'toString', today), true);
+  });
 });

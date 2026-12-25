@@ -217,7 +217,9 @@ data class AppState(
     }
 
     fun recordTombstone(id: String, atMs: Long = System.currentTimeMillis()) {
-        meta.tombstones[id] = atMs
+        if (id.isBlank()) return
+        val prev = meta.tombstones[id] ?: 0L
+        meta.tombstones[id] = max(prev, atMs)
     }
 
     fun clearTombstone(id: String): Long {
@@ -230,6 +232,7 @@ data class AppState(
 object DateUtil {
     private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     private val TIME_REGEX = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
+    private val ISO_REGEX = Regex("^(\\d{4})-(\\d{2})-(\\d{2})[Tt](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?([Zz]|[+-]\\d{2}:?\\d{2})$")
 
     fun nowIso(): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
@@ -246,20 +249,36 @@ object DateUtil {
 
     fun parseIsoMs(iso: String?): Long {
         if (iso.isNullOrBlank()) return 0L
-        val formats = arrayOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'"
-        )
-        for (fmt in formats) {
-            try {
-                val sdf = SimpleDateFormat(fmt, Locale.US)
-                sdf.timeZone = TimeZone.getTimeZone("UTC")
-                val d = sdf.parse(iso)
-                if (d != null) return d.time
-            } catch (_: Exception) {
+        val m = ISO_REGEX.matchEntire(iso.trim()) ?: return 0L
+        return try {
+            val year = m.groupValues[1].toInt()
+            val month = m.groupValues[2].toInt()
+            val day = m.groupValues[3].toInt()
+            val hour = m.groupValues[4].toInt()
+            val minute = m.groupValues[5].toInt()
+            val second = m.groupValues[6].toInt()
+            val fracRaw = m.groupValues[7]
+            val millis = if (fracRaw.isEmpty()) 0 else fracRaw.padEnd(3, '0').take(3).toInt()
+            val tzPart = m.groupValues[8]
+            val offsetMs = if (tzPart.equals("Z", ignoreCase = true)) {
+                0L
+            } else {
+                val sign = if (tzPart[0] == '-') -1L else 1L
+                val digits = tzPart.substring(1).replace(":", "")
+                val offH = digits.substring(0, 2).toLong()
+                val offM = digits.substring(2, 4).toLong()
+                if (offH > 23L || offM > 59L) return 0L
+                sign * ((offH * 60L + offM) * 60_000L)
             }
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+            cal.isLenient = false
+            cal.clear()
+            cal.set(year, month - 1, day, hour, minute, second)
+            cal.set(Calendar.MILLISECOND, millis)
+            cal.timeInMillis - offsetMs
+        } catch (_: Exception) {
+            0L
         }
-        return 0L
     }
 
     fun makeId(prefix: String): String {
@@ -419,46 +438,112 @@ object DateUtil {
     }
 }
 
+internal fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
+    if (!has(key) || isNull(key)) return fallback
+    return optString(key, fallback)
+}
+
 object StateJson {
+    private const val TOMBSTONE_TTL_MS = 30L * 24L * 60L * 60L * 1000L
+    private const val MAX_TOMBSTONES = 500
+    private const val MAX_ACTIVITY = 40
+    private const val HABIT_META_MAX_DAYS = 60
+
+    private fun pruneTombstones(raw: Map<String, Long>, nowMs: Long = System.currentTimeMillis()): MutableMap<String, Long> {
+        return raw.entries
+            .filter { (k, v) -> k.isNotEmpty() && v > 0L && (nowMs - v) <= TOMBSTONE_TTL_MS }
+            .sortedByDescending { it.value }
+            .take(MAX_TOMBSTONES)
+            .associate { it.key to it.value }
+            .toMutableMap()
+    }
+
+    private fun capHabitLogMeta(
+        raw: Map<String, MutableMap<String, HabitLogMetaEntry>>
+    ): MutableMap<String, MutableMap<String, HabitLogMetaEntry>> {
+        val out = mutableMapOf<String, MutableMap<String, HabitLogMetaEntry>>()
+        val recent = raw.keys.filter { DateUtil.isValidDateKey(it) }.sorted().takeLast(HABIT_META_MAX_DAYS)
+        for (dk in recent) {
+            val day = raw[dk] ?: continue
+            if (day.isNotEmpty()) out[dk] = day
+        }
+        return out
+    }
+
+    private fun normalizeTimeHint(raw: String): String {
+        val clean = raw.trim().lowercase(Locale.US)
+        return when (clean) {
+            "morning", "anytime", "evening" -> clean
+            "afternoon", "midday", "day" -> "anytime"
+            "night", "pm" -> "evening"
+            "am" -> "morning"
+            else -> "anytime"
+        }
+    }
+
+    private fun sanitizeNtfyTopic(raw: String): String {
+        return raw.trim().replace(Regex("[^a-zA-Z0-9._-]"), "").take(64)
+    }
+
+    private fun sortAndCapActivity(items: Collection<ActivityItem>): MutableList<ActivityItem> {
+        val actMap = LinkedHashMap<String, ActivityItem>()
+        for (ev in items) {
+            if (ev.id.isBlank()) continue
+            val prev = actMap[ev.id]
+            if (prev == null) actMap[ev.id] = ev
+            else actMap[ev.id] = prev.copy(
+                readByMe = prev.readByMe || ev.readByMe,
+                readByHer = prev.readByHer || ev.readByHer
+            )
+        }
+        return actMap.values
+            .sortedWith(
+                compareByDescending<ActivityItem> { DateUtil.parseIsoMs(it.createdAt) }
+                    .thenByDescending { it.createdAt }
+            )
+            .take(MAX_ACTIVITY)
+            .toMutableList()
+    }
+
     fun fromJson(obj: JSONObject?): AppState {
         if (obj == null) return AppState()
         val now = DateUtil.nowIso()
 
         val metaObj = obj.optJSONObject("meta")
-        val tombstones = mutableMapOf<String, Long>()
+        val rawTombstones = mutableMapOf<String, Long>()
         val tombObj = metaObj?.optJSONObject("tombstones")
         if (tombObj != null) {
             val keys = tombObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val v = tombObj.optLong(k, 0L)
-                if (v > 0L) tombstones[k] = v
+                if (k.isNotEmpty() && v > 0L) rawTombstones[k] = v
             }
         }
         val meta = MetaInfo(
             version = StoreSchema.SCHEMA_VERSION,
-            createdAt = metaObj?.optString("createdAt", now)?.ifBlank { now } ?: now,
-            updatedAt = metaObj?.optString("updatedAt", now)?.ifBlank { now } ?: now,
+            createdAt = metaObj?.optCleanString("createdAt", now)?.ifBlank { now } ?: now,
+            updatedAt = metaObj?.optCleanString("updatedAt", now)?.ifBlank { now } ?: now,
             revision = max(1, metaObj?.optInt("revision", 1) ?: 1),
-            tombstones = tombstones
+            tombstones = pruneTombstones(rawTombstones)
         )
 
         val setObj = obj.optJSONObject("settings")
         val notifObj = setObj?.optJSONObject("notifications")
         val notifications = NotificationSettings(
             enabled = notifObj?.optBoolean("enabled", true) ?: true,
-            morningTime = DateUtil.normalizeClock(notifObj?.optString("morningTime"), "08:00"),
-            eveningTime = DateUtil.normalizeClock(notifObj?.optString("eveningTime"), "20:30"),
+            morningTime = DateUtil.normalizeClock(notifObj?.optCleanString("morningTime"), "08:00"),
+            eveningTime = DateUtil.normalizeClock(notifObj?.optCleanString("eveningTime"), "20:30"),
             habitReminders = notifObj?.optBoolean("habitReminders", true) ?: true,
             dueTaskReminders = notifObj?.optBoolean("dueTaskReminders", true) ?: true,
             partnerAlerts = notifObj?.optBoolean("partnerAlerts", true) ?: true,
-            ntfyTopic = notifObj?.optString("ntfyTopic", "") ?: ""
+            ntfyTopic = sanitizeNtfyTopic(notifObj?.optCleanString("ntfyTopic", "") ?: "")
         )
         val settings = AppSettings(
-            theme = if (setObj?.optString("theme") == "light") "light" else "dark",
-            currency = setObj?.optString("currency", "₹")?.ifBlank { "₹" } ?: "₹",
-            timezone = setObj?.optString("timezone", StoreSchema.DEFAULT_TZ)?.ifBlank { StoreSchema.DEFAULT_TZ } ?: StoreSchema.DEFAULT_TZ,
-            updatedAt = setObj?.optString("updatedAt", meta.updatedAt)?.ifBlank { meta.updatedAt } ?: meta.updatedAt,
+            theme = if (setObj?.optCleanString("theme") == "light") "light" else "dark",
+            currency = setObj?.optCleanString("currency", "₹")?.ifBlank { "₹" } ?: "₹",
+            timezone = setObj?.optCleanString("timezone", StoreSchema.DEFAULT_TZ)?.ifBlank { StoreSchema.DEFAULT_TZ } ?: StoreSchema.DEFAULT_TZ,
+            updatedAt = setObj?.optCleanString("updatedAt", meta.updatedAt)?.ifBlank { meta.updatedAt } ?: meta.updatedAt,
             notifications = notifications
         )
 
@@ -471,20 +556,21 @@ object StateJson {
         if (projArr != null) {
             for (i in 0 until projArr.length()) {
                 val p = projArr.optJSONObject(i) ?: continue
-                val name = p.optString("name", "").trim()
+                val name = p.optCleanString("name", "").trim()
                 if (name.isEmpty()) continue
-                val status = if (p.optString("status") == "archived") "archived" else "active"
-                val created = p.optString("createdAt", now).ifBlank { now }
+                val status = if (p.optCleanString("status") == "archived") "archived" else "active"
+                val created = p.optCleanString("createdAt", now).ifBlank { now }
+                val archivedAt = if (status == "archived") p.optCleanString("archivedAt", now).ifBlank { now } else null
                 projects.add(
                     Project(
-                        id = p.optString("id", DateUtil.makeId("prj")).ifBlank { DateUtil.makeId("prj") },
+                        id = p.optCleanString("id", DateUtil.makeId("prj")).ifBlank { DateUtil.makeId("prj") },
                         name = name,
-                        color = p.optString("color", "indigo").let { if (it in StoreSchema.PROJECT_COLORS) it else "indigo" },
-                        notes = p.optString("notes", "").trim(),
+                        color = p.optCleanString("color", "indigo").let { if (it in StoreSchema.PROJECT_COLORS) it else "indigo" },
+                        notes = p.optCleanString("notes", "").trim(),
                         status = status,
                         createdAt = created,
-                        updatedAt = p.optString("updatedAt", created).ifBlank { created },
-                        archivedAt = if (status == "archived") p.optString("archivedAt", now).ifBlank { now } else null
+                        updatedAt = p.optCleanString("updatedAt", archivedAt ?: created).ifBlank { archivedAt ?: created },
+                        archivedAt = archivedAt
                     )
                 )
             }
@@ -496,26 +582,27 @@ object StateJson {
         if (workArr != null) {
             for (i in 0 until workArr.length()) {
                 val w = workArr.optJSONObject(i) ?: continue
-                val title = w.optString("title", "").trim()
+                val title = w.optCleanString("title", "").trim()
                 if (title.isEmpty()) continue
-                val rawProj = if (w.isNull("projectId")) null else w.optString("projectId", "").trim().ifBlank { null }
-                val status = w.optString("status", "pending").let { if (it in listOf("pending", "in_progress", "done")) it else "pending" }
-                val created = w.optString("createdAt", now).ifBlank { now }
+                val rawProj = w.optCleanString("projectId", "").trim().ifBlank { null }
+                val status = w.optCleanString("status", "pending").let { if (it in listOf("pending", "in_progress", "done")) it else "pending" }
+                val created = w.optCleanString("createdAt", now).ifBlank { now }
+                val completedAt = if (status == "done") w.optCleanString("completedAt", now).ifBlank { now } else null
                 workItems.add(
                     WorkItem(
-                        id = w.optString("id", DateUtil.makeId("wrk")).ifBlank { DateUtil.makeId("wrk") },
+                        id = w.optCleanString("id", DateUtil.makeId("wrk")).ifBlank { DateUtil.makeId("wrk") },
                         title = title,
-                        notes = w.optString("notes", "").trim(),
+                        notes = w.optCleanString("notes", "").trim(),
                         projectId = if (rawProj != null && rawProj in validProjIds) rawProj else null,
-                        assignedTo = if (w.optString("assignedTo") == "her") "her" else "me",
-                        assignedBy = if (w.optString("assignedBy") == "her") "her" else "me",
-                        priority = w.optString("priority", "medium").let { if (it in listOf("low", "medium", "high")) it else "medium" },
-                        dueDate = w.optString("dueDate", "").let { if (DateUtil.isValidDateKey(it)) it else "" },
-                        recurrence = w.optString("recurrence", "none").let { if (it in listOf("none", "daily", "weekly", "monthly")) it else "none" },
+                        assignedTo = if (w.optCleanString("assignedTo") == "her") "her" else "me",
+                        assignedBy = if (w.optCleanString("assignedBy") == "her") "her" else "me",
+                        priority = w.optCleanString("priority", "medium").let { if (it in listOf("low", "medium", "high")) it else "medium" },
+                        dueDate = w.optCleanString("dueDate", "").let { if (DateUtil.isValidDateKey(it)) it else "" },
+                        recurrence = w.optCleanString("recurrence", "none").let { if (it in listOf("none", "daily", "weekly", "monthly")) it else "none" },
                         status = status,
                         createdAt = created,
-                        updatedAt = w.optString("updatedAt", created).ifBlank { created },
-                        completedAt = if (status == "done") w.optString("completedAt", now).ifBlank { now } else null
+                        updatedAt = w.optCleanString("updatedAt", completedAt ?: created).ifBlank { completedAt ?: created },
+                        completedAt = completedAt
                     )
                 )
             }
@@ -526,23 +613,23 @@ object StateJson {
         if (wishArr != null) {
             for (i in 0 until wishArr.length()) {
                 val w = wishArr.optJSONObject(i) ?: continue
-                val title = w.optString("title", "").trim()
+                val title = w.optCleanString("title", "").trim()
                 if (title.isEmpty()) continue
-                val price = if (w.isNull("price")) null else w.optDouble("price", Double.NaN).takeIf { !it.isNaN() && it >= 0.0 }
-                val created = w.optString("createdAt", now).ifBlank { now }
+                val price = if (w.isNull("price")) null else w.optDouble("price", Double.NaN).takeIf { it.isFinite() && it >= 0.0 }
+                val created = w.optCleanString("createdAt", now).ifBlank { now }
                 wishlist.add(
                     WishlistItem(
-                        id = w.optString("id", DateUtil.makeId("wsh")).ifBlank { DateUtil.makeId("wsh") },
+                        id = w.optCleanString("id", DateUtil.makeId("wsh")).ifBlank { DateUtil.makeId("wsh") },
                         title = title,
-                        url = w.optString("url", "").trim(),
+                        url = w.optCleanString("url", "").trim(),
                         price = price,
-                        category = w.optString("category", "General").trim().ifBlank { "General" },
-                        notes = w.optString("notes", "").trim(),
-                        forWho = w.optString("forWho", "both").let { if (it in listOf("me", "her", "both")) it else "both" },
-                        addedBy = if (w.optString("addedBy") == "her") "her" else "me",
-                        status = if (w.optString("status") == "bought") "bought" else "wanted",
+                        category = w.optCleanString("category", "General").trim().ifBlank { "General" },
+                        notes = w.optCleanString("notes", "").trim(),
+                        forWho = w.optCleanString("forWho", "both").let { if (it in listOf("me", "her", "both")) it else "both" },
+                        addedBy = if (w.optCleanString("addedBy") == "her") "her" else "me",
+                        status = if (w.optCleanString("status") == "bought") "bought" else "wanted",
                         createdAt = created,
-                        updatedAt = w.optString("updatedAt", created).ifBlank { created }
+                        updatedAt = w.optCleanString("updatedAt", created).ifBlank { created }
                     )
                 )
             }
@@ -553,20 +640,20 @@ object StateJson {
         if (actArr != null) {
             for (i in 0 until actArr.length()) {
                 val a = actArr.optJSONObject(i) ?: continue
-                val title = a.optString("title", "").trim()
-                val type = a.optString("type", "").trim()
+                val title = a.optCleanString("title", "").trim()
+                val type = a.optCleanString("type", "").trim()
                 if (title.isEmpty() || type.isEmpty()) continue
                 val rb = a.optJSONObject("readBy")
                 activity.add(
                     ActivityItem(
-                        id = a.optString("id", DateUtil.makeId("act")),
+                        id = a.optCleanString("id", DateUtil.makeId("act")).ifBlank { DateUtil.makeId("act") },
                         type = type,
-                        actorId = if (a.optString("actorId") == "her") "her" else "me",
-                        targetId = a.optString("targetId", "me").let { if (it in listOf("me", "her", "both")) it else "me" },
-                        entityId = a.optString("entityId", ""),
+                        actorId = if (a.optCleanString("actorId") == "her") "her" else "me",
+                        targetId = a.optCleanString("targetId", "me").let { if (it in listOf("me", "her", "both")) it else "me" },
+                        entityId = a.optCleanString("entityId", ""),
                         title = title,
-                        detail = a.optString("detail", ""),
-                        createdAt = a.optString("createdAt", now),
+                        detail = a.optCleanString("detail", "").trim(),
+                        createdAt = a.optCleanString("createdAt", now).ifBlank { now },
                         readByMe = rb?.optBoolean("me", false) ?: false,
                         readByHer = rb?.optBoolean("her", false) ?: false
                     )
@@ -574,30 +661,32 @@ object StateJson {
             }
         }
 
-        return AppState(meta, settings, me, her, projects, workItems, wishlist, activity)
+        return AppState(meta, settings, me, her, projects, workItems, wishlist, sortAndCapActivity(activity))
     }
 
     private fun parseMember(obj: JSONObject?, id: String, defaultName: String): MemberSpace {
         if (obj == null) return MemberSpace(id, defaultName)
         val now = DateUtil.nowIso()
-        val name = obj.optString("name", defaultName).trim().ifBlank { defaultName }
+        val name = obj.optCleanString("name", defaultName).trim().ifBlank { defaultName }
         val habits = mutableListOf<Habit>()
         val habArr = obj.optJSONArray("habits")
         if (habArr != null) {
             for (i in 0 until habArr.length()) {
                 val h = habArr.optJSONObject(i) ?: continue
-                val title = h.optString("title", "").trim()
+                val title = h.optCleanString("title", "").trim()
                 if (title.isEmpty()) continue
-                val created = h.optString("createdAt", now).ifBlank { now }
+                val created = h.optCleanString("createdAt", now).ifBlank { now }
+                val noteRaw = h.optCleanString("note", "").ifBlank { h.optCleanString("notes", "") }
+                val hintRaw = h.optCleanString("timeHint", "").ifBlank { h.optCleanString("timeOfDay", "anytime") }
                 habits.add(
                     Habit(
-                        id = h.optString("id", DateUtil.makeId("hab")).ifBlank { DateUtil.makeId("hab") },
+                        id = h.optCleanString("id", DateUtil.makeId("hab")).ifBlank { DateUtil.makeId("hab") },
                         title = title,
-                        note = h.optString("note", "").trim(),
-                        timeHint = h.optString("timeHint", "anytime").let { if (it in listOf("morning", "anytime", "evening")) it else "anytime" },
-                        reminderTime = DateUtil.normalizeClock(h.optString("reminderTime"), ""),
+                        note = noteRaw.trim(),
+                        timeHint = normalizeTimeHint(hintRaw),
+                        reminderTime = DateUtil.normalizeClock(h.optCleanString("reminderTime"), ""),
                         createdAt = created,
-                        updatedAt = h.optString("updatedAt", created).ifBlank { created }
+                        updatedAt = h.optCleanString("updatedAt", created).ifBlank { created }
                     )
                 )
             }
@@ -641,7 +730,7 @@ object StateJson {
             }
         }
 
-        return MemberSpace(id, name, habits, logs, metaMap)
+        return MemberSpace(id, name, habits, logs, capHabitLogMeta(metaMap))
     }
 
     fun toJson(state: AppState): JSONObject {
@@ -653,7 +742,7 @@ object StateJson {
         metaObj.put("updatedAt", state.meta.updatedAt)
         metaObj.put("revision", state.meta.revision)
         val tombObj = JSONObject()
-        for ((k, v) in state.meta.tombstones) tombObj.put(k, v)
+        for ((k, v) in pruneTombstones(state.meta.tombstones)) tombObj.put(k, v)
         metaObj.put("tombstones", tombObj)
         root.put("meta", metaObj)
 
@@ -799,23 +888,17 @@ object StateJson {
         return obj
     }
 
-    private const val TOMBSTONE_TTL_MS = 30L * 24L * 60L * 60L * 1000L
-    private const val MAX_TOMBSTONES = 500
-
     // Client-side 3-way conflict-free merge (mirrors server public/store.js mergeStates)
     fun mergeStates(server: AppState, incoming: AppState): AppState {
         val nowMs = System.currentTimeMillis()
         val rawTombs = mutableMapOf<String, Long>()
-        rawTombs.putAll(server.meta.tombstones)
-        for ((k, v) in incoming.meta.tombstones) {
-            if ((rawTombs[k] ?: 0L) < v) rawTombs[k] = v
+        for ((k, v) in server.meta.tombstones) {
+            if (k.isNotEmpty() && v > 0L) rawTombs[k] = v
         }
-        val tombs = rawTombs.entries
-            .filter { (k, v) -> k.isNotEmpty() && v > 0L && (nowMs - v) <= TOMBSTONE_TTL_MS }
-            .sortedByDescending { it.value }
-            .take(MAX_TOMBSTONES)
-            .associate { it.key to it.value }
-            .toMutableMap()
+        for ((k, v) in incoming.meta.tombstones) {
+            if (k.isNotEmpty() && v > 0L && (rawTombs[k] ?: 0L) < v) rawTombs[k] = v
+        }
+        val tombs = pruneTombstones(rawTombs, nowMs)
 
         val mergedSettings = if (DateUtil.parseIsoMs(incoming.settings.updatedAt) >= DateUtil.parseIsoMs(server.settings.updatedAt)) {
             incoming.settings
@@ -823,12 +906,12 @@ object StateJson {
             server.settings
         }
 
-        val mergedProjects = mergeList(server.projects, incoming.projects, tombs, { it.id }, { it.updatedAt })
+        val mergedProjects = mergeList(server.projects, incoming.projects, tombs, { it.id }, { it.updatedAt.ifBlank { it.createdAt } })
         val validProjIds = mergedProjects.map { it.id }.toSet()
-        val mergedWork = mergeList(server.workItems, incoming.workItems, tombs, { it.id }, { it.updatedAt }).map {
+        val mergedWork = mergeList(server.workItems, incoming.workItems, tombs, { it.id }, { it.updatedAt.ifBlank { it.createdAt } }).map {
             if (it.projectId != null && it.projectId !in validProjIds) it.copy(projectId = null) else it
         }.toMutableList()
-        val mergedWish = mergeList(server.wishlist, incoming.wishlist, tombs, { it.id }, { it.updatedAt })
+        val mergedWish = mergeList(server.wishlist, incoming.wishlist, tombs, { it.id }, { it.updatedAt.ifBlank { it.createdAt } })
         val mergedMe = mergeMember(server.me, incoming.me, tombs)
         val mergedHer = mergeMember(server.her, incoming.her, tombs)
 
@@ -839,21 +922,12 @@ object StateJson {
         for (h in mergedMe.habits) tombs.remove(h.id)
         for (h in mergedHer.habits) tombs.remove(h.id)
 
-        val actMap = LinkedHashMap<String, ActivityItem>()
-        for (ev in server.activity + incoming.activity) {
-            val prev = actMap[ev.id]
-            if (prev == null) actMap[ev.id] = ev
-            else actMap[ev.id] = prev.copy(
-                readByMe = prev.readByMe || ev.readByMe,
-                readByHer = prev.readByHer || ev.readByHer
-            )
-        }
-        val mergedAct = actMap.values.sortedByDescending { it.createdAt }.take(40).toMutableList()
+        val mergedAct = sortAndCapActivity(server.activity + incoming.activity)
 
         return AppState(
             meta = MetaInfo(
                 version = StoreSchema.SCHEMA_VERSION,
-                createdAt = server.meta.createdAt,
+                createdAt = server.meta.createdAt.ifBlank { incoming.meta.createdAt },
                 updatedAt = DateUtil.nowIso(),
                 revision = max(server.meta.revision, incoming.meta.revision),
                 tombstones = tombs
@@ -897,7 +971,7 @@ object StateJson {
     }
 
     private fun mergeMember(server: MemberSpace, incoming: MemberSpace, tombs: Map<String, Long>): MemberSpace {
-        val habits = mergeList(server.habits, incoming.habits, tombs, { it.id }, { it.updatedAt })
+        val habits = mergeList(server.habits, incoming.habits, tombs, { it.id }, { it.updatedAt.ifBlank { it.createdAt } })
         val validIds = habits.map { it.id }.toSet()
         val allDates = (server.habitLogs.keys + incoming.habitLogs.keys + server.habitLogMeta.keys + incoming.habitLogMeta.keys)
 
@@ -932,6 +1006,6 @@ object StateJson {
                 if (winMeta != null) meta.getOrPut(dk) { mutableMapOf() }[hid] = winMeta
             }
         }
-        return MemberSpace(server.id, server.name.ifBlank { incoming.name }, habits, logs, meta)
+        return MemberSpace(server.id, server.name.ifBlank { incoming.name }, habits, logs, capHabitLogMeta(meta))
     }
 }

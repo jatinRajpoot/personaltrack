@@ -250,5 +250,73 @@ describe('PWA Service Worker (public/sw.js)', () => {
     });
     await Promise.all(waits2);
     assert.deepEqual(h.openedWindows, ['/#wishlist']);
+
+    // Cross-origin URL in notification data falls back to '/#habits'
+    const waits3 = [];
+    h.listeners.get('notificationclick')({
+      notification: { close: () => {}, data: { url: 'https://evil.example/phish' } },
+      waitUntil: (p) => waits3.push(p),
+    });
+    await Promise.all(waits3);
+    assert.equal(h.openedWindows[1], '/#habits');
+  });
+
+  it('calls event.waitUntil synchronously only, skips caching 206 responses, and bypasses POST and /api', async () => {
+    const cachedWrites = [];
+    const fetchMock = async (req) => {
+      const url = typeof req === 'string' ? req : req.url;
+      if (url.endsWith('/partial')) return new h.MockResponse('part', { status: 206 });
+      return new h.MockResponse(`ok:${url}`, { status: 200 });
+    };
+    const h = createSwHarness(fetchMock);
+
+    // Install synchronously tracks waitUntil
+    const initWaits = [];
+    h.listeners.get('install')({ waitUntil: (p) => initWaits.push(p) });
+    await Promise.all(initWaits);
+
+    // Override put on active cache to record writes
+    const activeMap = h.cacheStores.get('personaltrack-shell-v3');
+    const origSet = activeMap.set.bind(activeMap);
+    activeMap.set = (k, v) => {
+      cachedWrites.push([k, v.status]);
+      return origSet(k, v);
+    };
+
+    // Simulate strict browser waitUntil that throws InvalidStateError if called after sync dispatch ends
+    const dispatchStrictFetch = async (request) => {
+      let inSyncDispatch = true;
+      let resp;
+      const waits = [];
+      h.listeners.get('fetch')({
+        request,
+        respondWith: (p) => { resp = p; },
+        waitUntil: (p) => {
+          if (!inSyncDispatch) {
+            throw new Error('InvalidStateError: waitUntil called asynchronously');
+          }
+          waits.push(p);
+        },
+      });
+      inSyncDispatch = false;
+      const resolved = resp ? await resp : undefined;
+      await Promise.all(waits);
+      return resolved;
+    };
+
+    // POST and /api (without trailing slash) bypass SW
+    assert.equal(await dispatchStrictFetch(new h.MockRequest('https://app.example/api/state', { method: 'POST' })), undefined);
+    assert.equal(await dispatchStrictFetch(new h.MockRequest('https://app.example/api', { method: 'GET' })), undefined);
+
+    // 200 navigation and 200 static asset succeed without async waitUntil errors
+    const navRes = await dispatchStrictFetch(new h.MockRequest('https://app.example/', { mode: 'navigate' }));
+    assert.equal(navRes.status, 200);
+    const assetRes = await dispatchStrictFetch(new h.MockRequest('https://app.example/app.js'));
+    assert.equal(assetRes.status, 200);
+
+    // 206 Partial Content must NOT be written into CacheStorage
+    const partialRes = await dispatchStrictFetch(new h.MockRequest('https://app.example/partial'));
+    assert.equal(partialRes.status, 206);
+    assert.equal(cachedWrites.some(([k]) => String(k).includes('/partial')), false, '206 response must not be cached');
   });
 });

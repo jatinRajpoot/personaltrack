@@ -2022,7 +2022,7 @@
         if (Object.keys(entry).length === 0) delete member.habitLogMeta[dk];
       }
     }
-    store.recordTombstone(app.state, habitId);
+    store.recordTombstone(app.state, habitId, Math.max(Date.now(), store.parseIsoMs(removed.updatedAt || removed.createdAt, 0)));
     queueSave();
     renderView();
     showToast(`Deleted "${removed.title}"`, {
@@ -2793,7 +2793,7 @@
     const idx = app.state.workItems.findIndex((w) => w.id === id);
     if (idx < 0) return;
     const removed = app.state.workItems.splice(idx, 1)[0];
-    store.recordTombstone(app.state, id);
+    store.recordTombstone(app.state, id, Math.max(Date.now(), store.parseIsoMs(removed.updatedAt || removed.createdAt, 0)));
     queueSave();
     renderChrome();
     renderView();
@@ -2952,7 +2952,7 @@
       const idx = getAllProjects().findIndex((p) => p.id === project.id);
       if (idx < 0) return;
       const removed = getAllProjects().splice(idx, 1)[0];
-      store.recordTombstone(app.state, removed.id);
+      store.recordTombstone(app.state, removed.id, Math.max(Date.now(), store.parseIsoMs(removed.updatedAt || removed.createdAt, 0)));
       const detachedIds = [];
       const nowIso = new Date().toISOString();
       for (const w of app.state.workItems || []) {
@@ -3027,12 +3027,12 @@
           const idx = getAllProjects().findIndex((p) => p.id === project.id);
           if (idx < 0) return;
           const removedProj = getAllProjects().splice(idx, 1)[0];
-          store.recordTombstone(app.state, removedProj.id);
+          store.recordTombstone(app.state, removedProj.id, Math.max(Date.now(), store.parseIsoMs(removedProj.updatedAt || removedProj.createdAt, 0)));
           const removedTasks = [];
           app.state.workItems = (app.state.workItems || []).filter((w) => {
             if (w.projectId === removedProj.id) {
               removedTasks.push(w);
-              store.recordTombstone(app.state, w.id);
+              store.recordTombstone(app.state, w.id, Math.max(Date.now(), store.parseIsoMs(w.updatedAt || w.createdAt, 0)));
               return false;
             }
             return true;
@@ -3519,7 +3519,7 @@
     const idx = app.state.wishlist.findIndex((w) => w.id === id);
     if (idx < 0) return;
     const removed = app.state.wishlist.splice(idx, 1)[0];
-    store.recordTombstone(app.state, id);
+    store.recordTombstone(app.state, id, Math.max(Date.now(), store.parseIsoMs(removed.updatedAt || removed.createdAt, 0)));
     queueSave();
     renderView();
     showToast(`Deleted "${removed.title}"`, {

@@ -69,9 +69,9 @@ class ApiClient {
             val userObj = j.optJSONObject("user")
             val user = if (userObj != null) {
                 AuthAccount(
-                    id = userObj.optString("id", "me"),
-                    name = userObj.optString("name", "Jatin"),
-                    username = userObj.optString("username", "jatin")
+                    id = userObj.optCleanString("id", "me"),
+                    name = userObj.optCleanString("name", "Jatin"),
+                    username = userObj.optCleanString("username", "jatin")
                 )
             } else null
             return AuthStatus(
@@ -96,16 +96,16 @@ class ApiClient {
             val body = res.body?.string().orEmpty()
             val j = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
             if (!res.isSuccessful) {
-                throw IOException(j.optString("error", "Sign in failed (${res.code})"))
+                throw IOException(j.optCleanString("error", "Sign in failed (${res.code})"))
             }
             val u = j.getJSONObject("user")
-            val token = j.optString("sessionToken", "").ifBlank {
+            val token = j.optCleanString("sessionToken", "").ifBlank {
                 // Fallback: extract pt_session cookie if talking to an older server build
                 extractCookieToken(res.headers("Set-Cookie"))
             }
             if (token.isBlank()) throw IOException("Server did not return a session token")
             return LoginResult(
-                user = AuthAccount(u.optString("id", "me"), u.optString("name", "Jatin"), u.optString("username", username)),
+                user = AuthAccount(u.optCleanString("id", "me"), u.optCleanString("name", "Jatin"), u.optCleanString("username", username)),
                 sessionToken = token,
                 accounts = parseAccounts(j)
             )
@@ -136,14 +136,15 @@ class ApiClient {
             val body = res.body?.string().orEmpty()
             val j = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
             if (!res.isSuccessful) {
-                throw IOException(j.optString("error", "Setup failed (${res.code})"))
+                throw IOException(j.optCleanString("error", "Setup failed (${res.code})"))
             }
             val u = j.getJSONObject("user")
-            val token = j.optString("sessionToken", "").ifBlank {
+            val token = j.optCleanString("sessionToken", "").ifBlank {
                 extractCookieToken(res.headers("Set-Cookie"))
             }
+            if (token.isBlank()) throw IOException("Server did not return a session token")
             return LoginResult(
-                user = AuthAccount(u.optString("id", "me"), u.optString("name", meName), u.optString("username", meUser)),
+                user = AuthAccount(u.optCleanString("id", "me"), u.optCleanString("name", meName), u.optCleanString("username", meUser)),
                 sessionToken = token,
                 accounts = parseAccounts(j)
             )
@@ -231,9 +232,9 @@ class ApiClient {
             val a = arr.optJSONObject(i) ?: continue
             list.add(
                 AuthAccount(
-                    id = a.optString("id", if (i == 1) "her" else "me"),
-                    name = a.optString("name", ""),
-                    username = a.optString("username", "")
+                    id = a.optCleanString("id", if (i == 1) "her" else "me"),
+                    name = a.optCleanString("name", ""),
+                    username = a.optCleanString("username", "")
                 )
             )
         }

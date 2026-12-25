@@ -285,6 +285,7 @@ class SyncRepository(context: Context) {
         val remote = api.getState(serverUrl(), sessionToken())
         if (remote == null) {
             _syncStatus.value = SyncStatus.SYNCED
+            TodayWidgetProvider.refreshAll(appCtx)
             return true
         }
         var shouldFlushAfter = false
@@ -364,7 +365,7 @@ class SyncRepository(context: Context) {
             ev.id !in stored && ev.actorId != uid && (ev.targetId == uid || ev.targetId == "both") && unread
         }
 
-        val updatedSeen = (stored + allIds).take(120).toSet()
+        val updatedSeen = (allIds + stored).take(120).toSet()
         prefs.edit().putStringSet("seen_activity_ids", updatedSeen).apply()
 
         if (notify && fresh.isNotEmpty() && state.settings.notifications.enabled && state.settings.notifications.partnerAlerts) {
@@ -385,14 +386,18 @@ class SyncRepository(context: Context) {
     }
 
     private fun writeDiskStateAtomic(state: AppState) {
+        val tmp = File(appCtx.filesDir, "state_cache.json.tmp")
         try {
-            val tmp = File(appCtx.filesDir, "state_cache.json.tmp")
             tmp.writeText(StateJson.toJson(state).toString(), Charsets.UTF_8)
             if (!tmp.renameTo(cacheFile)) {
                 cacheFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
                 tmp.delete()
             }
         } catch (_: Exception) {
+            try {
+                if (tmp.exists()) tmp.delete()
+            } catch (_: Exception) {
+            }
         }
         TodayWidgetProvider.refreshAll(appCtx)
     }

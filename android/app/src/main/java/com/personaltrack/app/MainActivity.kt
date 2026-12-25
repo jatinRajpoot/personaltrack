@@ -1537,7 +1537,7 @@ class MainActivity : ComponentActivity() {
                             m.habitLogMeta[dk]?.remove(removed.id)
                             if (m.habitLogMeta[dk]?.isEmpty() == true) m.habitLogMeta.remove(dk)
                         }
-                        st.recordTombstone(removed.id)
+                        st.recordTombstone(removed.id, maxOf(System.currentTimeMillis(), DateUtil.parseIsoMs(removed.updatedAt)))
                     }
                     showUndo("Deleted \"${removed.title}\"") {
                         repo.mutate { st ->
@@ -1621,7 +1621,7 @@ class MainActivity : ComponentActivity() {
                     val removed = item
                     repo.mutate { st ->
                         st.workItems.removeAll { it.id == removed.id }
-                        st.recordTombstone(removed.id)
+                        st.recordTombstone(removed.id, maxOf(System.currentTimeMillis(), DateUtil.parseIsoMs(removed.updatedAt)))
                     }
                     showUndo("Deleted \"${removed.title}\"") {
                         repo.mutate { st ->
@@ -1659,7 +1659,7 @@ class MainActivity : ComponentActivity() {
             {
                 repo.mutate { st ->
                     st.projects.removeAll { it.id == removed.id }
-                    st.recordTombstone(removed.id)
+                    st.recordTombstone(removed.id, maxOf(System.currentTimeMillis(), DateUtil.parseIsoMs(removed.updatedAt)))
                     val now = DateUtil.nowIso()
                     for (i in st.workItems.indices) {
                         if (st.workItems[i].projectId == removed.id) {
@@ -1726,7 +1726,7 @@ class MainActivity : ComponentActivity() {
                     val removed = item
                     repo.mutate { st ->
                         st.wishlist.removeAll { it.id == removed.id }
-                        st.recordTombstone(removed.id)
+                        st.recordTombstone(removed.id, maxOf(System.currentTimeMillis(), DateUtil.parseIsoMs(removed.updatedAt)))
                     }
                     showUndo("Deleted \"${removed.title}\"") {
                         repo.mutate { st ->

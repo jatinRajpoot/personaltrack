@@ -51,6 +51,11 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      - name: Set up Android SDK & platform 34
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-34 build-tools;34.0.0"
+
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -129,5 +134,5 @@ jobs:
             --region "$GCP_REGION" \
             --format="value(status.url)")
           echo "Deployed URL: $URL"
-          curl --fail --silent --show-error "$URL/api/health"
+          curl --fail --silent --show-error --retry 3 --retry-delay 2 --retry-connrefused "$URL/api/health"
           echo ""

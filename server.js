@@ -131,22 +131,76 @@ function resolveStaticFile(urlPath) {
   return null;
 }
 
+function isTrustedProxy() {
+  return Boolean(process.env.K_SERVICE || process.env.TRUST_PROXY === '1');
+}
+
 function isSecureRequest(req) {
-  const proto = req.headers['x-forwarded-proto'];
-  if (proto) return String(proto).split(',')[0].trim() === 'https';
+  if (isTrustedProxy()) {
+    const proto = req.headers['x-forwarded-proto'];
+    if (proto) {
+      const raw = Array.isArray(proto) ? proto[0] : String(proto);
+      return raw.split(',')[0].trim().toLowerCase() === 'https';
+    }
+  }
   return Boolean(req.socket && req.socket.encrypted);
 }
 
+function normalizeIp(rawIp) {
+  let ip = String(rawIp || '').trim().toLowerCase();
+  if (!ip) return '';
+  if (ip.startsWith('[') && ip.endsWith(']')) {
+    ip = ip.slice(1, -1);
+  } else if (ip.startsWith('[')) {
+    const closeIdx = ip.indexOf(']');
+    if (closeIdx > 1) ip = ip.slice(1, closeIdx);
+  }
+  if (ip.startsWith('::ffff:')) {
+    const tail = ip.slice(7);
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(tail)) ip = tail;
+  }
+  return ip;
+}
+
 function getClientIp(req) {
-  const trustProxy = Boolean(process.env.K_SERVICE || process.env.TRUST_PROXY === '1');
-  if (trustProxy) {
+  if (isTrustedProxy()) {
     const fwd = req.headers['x-forwarded-for'];
     if (fwd) {
-      const parts = String(fwd).split(',').map((s) => s.trim()).filter(Boolean);
+      const joined = Array.isArray(fwd) ? fwd.join(',') : String(fwd);
+      const parts = joined.split(',').map((s) => normalizeIp(s)).filter(Boolean);
       if (parts.length > 0) return parts[parts.length - 1];
     }
   }
-  return (req.socket && req.socket.remoteAddress) || 'unknown';
+  return normalizeIp(req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+function isCrossOriginRequest(req) {
+  const origin = req.headers && req.headers.origin;
+  const hasBearerOrToken = Boolean(
+    req.headers && (req.headers['x-session-token'] || /^Bearer\s+/i.test(String(req.headers.authorization || '')))
+  );
+
+  if (origin !== undefined && origin !== '') {
+    const rawOrigin = Array.isArray(origin) ? origin[0] : String(origin);
+    if (rawOrigin === 'null') return true;
+    let originHost;
+    try {
+      originHost = new URL(rawOrigin).host.toLowerCase();
+    } catch {
+      return true;
+    }
+    const rawHost = isTrustedProxy() && req.headers['x-forwarded-host']
+      ? String(Array.isArray(req.headers['x-forwarded-host']) ? req.headers['x-forwarded-host'][0] : req.headers['x-forwarded-host']).split(',')[0]
+      : String(req.headers.host || '');
+    const expectedHost = rawHost.trim().toLowerCase();
+    if (!expectedHost || originHost !== expectedHost) return true;
+  }
+
+  const fetchSite = req.headers && req.headers['sec-fetch-site'];
+  if (!hasBearerOrToken && String(fetchSite || '').toLowerCase() === 'cross-site') {
+    return true;
+  }
+  return false;
 }
 
 function generateActivityEvents(prevState, nextState, actorId) {
@@ -255,6 +309,9 @@ function sendNtfyAlerts(state, events) {
         Tags: ev.type.startsWith('task') ? 'briefcase' : 'gift',
       },
       body: ev.detail || ev.title,
+      ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? { signal: AbortSignal.timeout(5000) }
+        : {}),
     }).catch(() => {
       // Best-effort external push; never fail state save
     });
@@ -361,6 +418,13 @@ function createServer(options = {}) {
     const urlPath = (req.url || '/').split('?')[0];
 
     try {
+      // CSRF / Origin protection for state-changing API routes
+      if (urlPath.startsWith('/api/') && (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE')) {
+        if (isCrossOriginRequest(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Cross-origin request blocked' });
+        }
+      }
+
       // Public health endpoint
       if (urlPath === '/api/health' && method === 'GET') {
         return sendJson(res, 200, {
@@ -405,6 +469,9 @@ function createServer(options = {}) {
 
         if (!meName || !meUser || mePass.length < 4 || !herName || !herUser || herPass.length < 4) {
           return sendJson(res, 400, { ok: false, error: 'Enter names, usernames, and passwords (at least 4 characters) for both accounts.' });
+        }
+        if (mePass.length > auth.MAX_PASSWORD_LENGTH || herPass.length > auth.MAX_PASSWORD_LENGTH) {
+          return sendJson(res, 400, { ok: false, error: 'Password is too long.' });
         }
         if (meUser === herUser) {
           return sendJson(res, 400, { ok: false, error: 'Choose two different usernames so you can each sign in separately.' });
@@ -479,7 +546,9 @@ function createServer(options = {}) {
         const password = String(body.password || '');
 
         const account = Object.values(authRec.accounts).find((a) => a.username === username);
-        if (!account || !auth.verifyPassword(password, account.passwordHash)) {
+        // Always run scrypt verification (against a dummy hash when user is absent) to avoid username timing leaks
+        const passwordOk = auth.verifyPassword(password, account ? account.passwordHash : auth.DUMMY_PASSWORD_HASH);
+        if (!account || !passwordOk) {
           loginLimiter.recordFailure(ip);
           return sendJson(res, 401, { ok: false, error: 'Incorrect username or password.' });
         }
@@ -542,6 +611,9 @@ function createServer(options = {}) {
           }
           if (nextPass && nextPass.length < 4) {
             return { data: rec, write: false, errorStatus: 400, error: 'New password must be at least 4 characters.' };
+          }
+          if (nextPass.length > auth.MAX_PASSWORD_LENGTH) {
+            return { data: rec, write: false, errorStatus: 400, error: 'New password is too long.' };
           }
 
           target.name = nextName;
@@ -674,12 +746,15 @@ function createServer(options = {}) {
         // Accept either raw state object (legacy/v3) or { state, baseRevision } envelope
         let incomingRaw = parsed;
         let baseRevision = null;
-        if (parsed.state && typeof parsed.state === 'object' && !Array.isArray(parsed.state)) {
+        if (Object.prototype.hasOwnProperty.call(parsed, 'state')) {
+          if (!isPlainObject(parsed.state)) {
+            return sendJson(res, 400, { ok: false, error: 'State must be a JSON object' });
+          }
           incomingRaw = parsed.state;
-          if (parsed.baseRevision !== undefined && parsed.baseRevision !== null) {
+          if (parsed.baseRevision !== undefined && parsed.baseRevision !== null && String(parsed.baseRevision).trim() !== '') {
             baseRevision = Number(parsed.baseRevision);
           }
-        } else if (req.headers['x-base-revision'] !== undefined) {
+        } else if (req.headers['x-base-revision'] !== undefined && String(req.headers['x-base-revision']).trim() !== '') {
           baseRevision = Number(req.headers['x-base-revision']);
         }
         if (baseRevision !== null && !Number.isFinite(baseRevision)) {

@@ -6,6 +6,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.widget.RemoteViews
 import com.personaltrack.app.MainActivity
 import com.personaltrack.app.PersonalTrackApp
@@ -15,42 +17,80 @@ import com.personaltrack.app.notifications.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
 
 class TodayWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        updateWidgets(context, appWidgetManager, appWidgetIds, statusOverride = null)
+        updateWidgets(context.applicationContext, appWidgetManager, appWidgetIds, statusOverride = null)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH) {
-            val app = context.applicationContext as? PersonalTrackApp ?: return
-            val manager = AppWidgetManager.getInstance(context)
-            val ids = manager.getAppWidgetIds(ComponentName(context, TodayWidgetProvider::class.java))
+            val appCtx = context.applicationContext
+            if (!isValidRefreshToken(appCtx, intent.getStringExtra(EXTRA_REFRESH_TOKEN))) {
+                return
+            }
+            val app = appCtx as? PersonalTrackApp ?: return
+            val manager = AppWidgetManager.getInstance(appCtx) ?: return
+            val ids = manager.getAppWidgetIds(ComponentName(appCtx, TodayWidgetProvider::class.java))
             if (ids.isEmpty()) return
 
             if (!app.repo.isAuthenticated()) {
-                updateWidgets(context, manager, ids, statusOverride = "Sign in to sync")
+                updateWidgets(appCtx, manager, ids, statusOverride = "Sign in to sync")
                 return
             }
 
-            updateWidgets(context, manager, ids, statusOverride = "Syncing…")
+            updateWidgets(appCtx, manager, ids, statusOverride = "Syncing…")
             val pending = goAsync()
+            val finished = AtomicBoolean(false)
+            val mainHandler = Handler(Looper.getMainLooper())
+            fun finishPendingOnce() {
+                if (finished.compareAndSet(false, true)) {
+                    try {
+                        pending?.finish()
+                    } catch (_: IllegalStateException) {
+                    }
+                }
+            }
+            val timeoutRunnable = Runnable {
+                if (finished.compareAndSet(false, true)) {
+                    val currentIds = manager.getAppWidgetIds(ComponentName(appCtx, TodayWidgetProvider::class.java))
+                    if (currentIds.isNotEmpty()) {
+                        updateWidgets(appCtx, manager, currentIds, statusOverride = "Offline cache")
+                    }
+                    try {
+                        pending?.finish()
+                    } catch (_: IllegalStateException) {
+                    }
+                }
+            }
+            // Guarantee PendingResult.finish() fires before Android's ~10s broadcast ANR window
+            mainHandler.postDelayed(timeoutRunnable, REFRESH_TIMEOUT_MS)
+
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val ok = app.repo.pollVersionAndSync(forceFullPull = false, notifyNewActivity = false)
-                    val freshIds = manager.getAppWidgetIds(ComponentName(context, TodayWidgetProvider::class.java))
+                    val freshIds = manager.getAppWidgetIds(ComponentName(appCtx, TodayWidgetProvider::class.java))
                     if (freshIds.isNotEmpty()) {
-                        updateWidgets(
-                            context,
-                            manager,
-                            freshIds,
-                            statusOverride = if (ok) "Synced" else "Offline cache"
-                        )
+                        val status = when {
+                            ok -> "Synced"
+                            !app.repo.isAuthenticated() || app.repo.authExpiredFlow.value -> "Sign in to sync"
+                            else -> "Offline cache"
+                        }
+                        updateWidgets(appCtx, manager, freshIds, statusOverride = status)
+                    }
+                } catch (_: Exception) {
+                    val freshIds = manager.getAppWidgetIds(ComponentName(appCtx, TodayWidgetProvider::class.java))
+                    if (freshIds.isNotEmpty()) {
+                        updateWidgets(appCtx, manager, freshIds, statusOverride = "Offline cache")
                     }
                 } finally {
-                    pending.finish()
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    finishPendingOnce()
                 }
             }
         }
@@ -58,6 +98,10 @@ class TodayWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_REFRESH = "com.personaltrack.app.widget.ACTION_REFRESH"
+        private const val EXTRA_REFRESH_TOKEN = "refresh_token"
+        private const val PREFS_NAME = "personaltrack_prefs"
+        private const val PREF_REFRESH_TOKEN = "widget_refresh_token"
+        private const val REFRESH_TIMEOUT_MS = 8_000L
 
         private const val COLOR_TEXT_PRIMARY = 0xFFF5F6F8.toInt()
         private const val COLOR_TEXT_SECONDARY = 0xFFA3AAB8.toInt()
@@ -120,7 +164,7 @@ class TodayWidgetProvider : AppWidgetProvider() {
             val uid = repo.signedInUserId()
             val today = DateUtil.todayKey(state.settings.timezone)
             val dateLabel = DateUtil.formatShortDate(today)
-            val memberName = state.memberName(uid)
+            val memberName = state.memberName(uid).ifBlank { "PersonalTrack" }
             val syncLabel = statusOverride ?: if (repo.isDirtyOffline()) "Pending sync" else "Cached"
 
             views.setTextViewText(R.id.widget_title, "$memberName · Today")
@@ -201,9 +245,32 @@ class TodayWidgetProvider : AppWidgetProvider() {
             )
         }
 
+        @Synchronized
+        private fun getOrCreateRefreshToken(context: Context): String {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(PREF_REFRESH_TOKEN, null)
+            if (!existing.isNullOrBlank()) return existing
+            val bytes = ByteArray(24)
+            SecureRandom().nextBytes(bytes)
+            val token = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit().putString(PREF_REFRESH_TOKEN, token).apply()
+            return token
+        }
+
+        private fun isValidRefreshToken(context: Context, supplied: String?): Boolean {
+            if (supplied.isNullOrBlank()) return false
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val expected = prefs.getString(PREF_REFRESH_TOKEN, null) ?: return false
+            return MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8),
+                supplied.toByteArray(Charsets.UTF_8)
+            )
+        }
+
         private fun refreshIntent(context: Context): PendingIntent {
             val intent = Intent(context, TodayWidgetProvider::class.java).apply {
                 action = ACTION_REFRESH
+                putExtra(EXTRA_REFRESH_TOKEN, getOrCreateRefreshToken(context))
             }
             return PendingIntent.getBroadcast(
                 context,

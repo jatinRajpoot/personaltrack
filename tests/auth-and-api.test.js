@@ -33,6 +33,9 @@ describe('lib/auth.js unit & edge-case tests', () => {
     assert.equal(auth.verifyPassword('abc', 'plain:abc'), false);
     assert.equal(auth.verifyPassword('abc', 'scrypt::'), false);
     assert.equal(auth.verifyPassword('abc', 'scrypt:salt:nothex'), false);
+    assert.equal(auth.verifyPassword('abc', `scrypt:salt:${'ab'.repeat(63)}zz`), false);
+    assert.equal(auth.verifyPassword('x'.repeat(1025), auth.DUMMY_PASSWORD_HASH), false);
+    assert.equal(auth.verifyPassword('wrong', auth.DUMMY_PASSWORD_HASH), false);
 
     const secret = 'unit-test-secret';
     assert.equal(auth.verifySession(null, secret), null);
@@ -510,6 +513,138 @@ describe('Server auth, update-account, malformed input & notification diffing', 
       });
       assert.equal(res413.status, 413);
     } finally {
+      await ctx.close();
+    }
+  });
+
+  it('blocks cross-origin CSRF mutations, rejects malformed PUT envelopes, and parses proxy headers safely', async () => {
+    const prevTrust = process.env.TRUST_PROXY;
+    delete process.env.TRUST_PROXY;
+    const ctx = await startTempServer();
+    try {
+      // Cross-origin Origin, null Origin, malformed Origin, and cross-site Sec-Fetch-Site blocked with 403
+      for (const headers of [
+        { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        { 'Content-Type': 'application/json', Origin: 'null' },
+        { 'Content-Type': 'application/json', Origin: 'not-a-url' },
+        { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
+      ]) {
+        const res = await fetch(`${ctx.baseUrl}/api/auth/logout`, { method: 'POST', headers });
+        assert.equal(res.status, 403, `Expected 403 for headers ${JSON.stringify(headers)}`);
+      }
+
+      // Same-origin Origin succeeds
+      const sameOrigin = await fetch(`${ctx.baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: { Origin: ctx.baseUrl },
+      });
+      assert.equal(sameOrigin.status, 200);
+
+      // Oversized password rejected on setup (400)
+      const longPassRes = await fetch(`${ctx.baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          me: { name: 'Jatin', username: 'jatin', password: 'p'.repeat(1025) },
+          her: { name: 'Bharti', username: 'bharti', password: 'bharti-password' },
+        }),
+      });
+      assert.equal(longPassRes.status, 400);
+
+      // Setup valid accounts
+      const setupRes = await fetch(`${ctx.baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
+        body: JSON.stringify({
+          me: { name: 'Jatin', username: 'jatin', password: 'jatin-password' },
+          her: { name: 'Bharti', username: 'bharti', password: 'bharti-password' },
+        }),
+      });
+      assert.equal(setupRes.status, 200);
+      // X-Forwarded-Proto MUST be ignored when TRUST_PROXY is unset
+      assert.doesNotMatch(setupRes.headers.get('set-cookie'), /;\s*Secure/i);
+      const meCookie = setupRes.headers.get('set-cookie').split(';')[0];
+
+      // Native Bearer/X-Session-Token request is not blocked by Sec-Fetch-Site
+      const nativeLogin = await fetch(`${ctx.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-PT-Client': 'android' },
+        body: JSON.stringify({ username: 'jatin', password: 'jatin-password' }),
+      });
+      const nativeTok = (await nativeLogin.json()).sessionToken;
+      const nativeMark = await fetch(`${ctx.baseUrl}/api/notifications/read`, {
+        method: 'POST',
+        headers: { 'X-Session-Token': nativeTok, 'Sec-Fetch-Site': 'cross-site' },
+        body: '{}',
+      });
+      assert.equal(nativeMark.status, 200);
+
+      // Malformed { state: null } / { state: [] } envelope on PUT /api/state returns 400 and preserves state
+      const initial = await (await fetch(`${ctx.baseUrl}/api/state`, { headers: { Cookie: meCookie } })).json();
+      initial.state.workItems.push(store.normalizeWorkItem({ id: 'wrk_keep', title: 'Keep me' }));
+      await fetch(`${ctx.baseUrl}/api/state`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: meCookie },
+        body: JSON.stringify({ state: initial.state, baseRevision: initial.state.meta.revision }),
+      });
+
+      for (const badEnvelope of [{ state: null }, { state: [] }, { state: 'oops' }]) {
+        const res = await fetch(`${ctx.baseUrl}/api/state`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Cookie: meCookie },
+          body: JSON.stringify(badEnvelope),
+        });
+        assert.equal(res.status, 400);
+      }
+
+      // Blank X-Base-Revision header does not coerce to 0 or break update
+      const afterGoodPut = await (await fetch(`${ctx.baseUrl}/api/state`, { headers: { Cookie: meCookie } })).json();
+      assert.ok(afterGoodPut.state.workItems.some((w) => w.id === 'wrk_keep'));
+      const blankHdrRes = await fetch(`${ctx.baseUrl}/api/state`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: meCookie, 'X-Base-Revision': '   ' },
+        body: JSON.stringify(afterGoodPut.state),
+      });
+      assert.equal(blankHdrRes.status, 200);
+      assert.equal((await blankHdrRes.json()).merged, false);
+
+      // Enable TRUST_PROXY=1: rightmost X-Forwarded-For normalizes whitespace, IPv6 casing & ::ffff: prefix; X-Forwarded-Proto sets Secure
+      process.env.TRUST_PROXY = '1';
+      for (let i = 0; i < 15; i += 1) {
+        const variant = i % 3 === 0
+          ? `1.1.1.${i}, 2001:DB8::1 , `
+          : i % 3 === 1
+            ? `9.9.9.${i}, [2001:db8::1]`
+            : `8.8.8.${i}, 2001:db8::1`;
+        const failRes = await fetch(`${ctx.baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': variant },
+          body: JSON.stringify({ username: 'nobody_here', password: 'wrong' }),
+        });
+        assert.equal(failRes.status, 401);
+      }
+      const rateLimited = await fetch(`${ctx.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '7.7.7.7, 2001:db8::1' },
+        body: JSON.stringify({ username: 'jatin', password: 'jatin-password' }),
+      });
+      assert.equal(rateLimited.status, 429, 'All IPv6 formatting variants must share rightmost rate-limit bucket');
+
+      // Different rightmost IP with trusted HTTPS proto succeeds and emits Secure cookie
+      const proxyHttpsLogin = await fetch(`${ctx.baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': '2001:db8::1, ::ffff:203.0.113.10',
+          'X-Forwarded-Proto': 'HTTPS, http',
+        },
+        body: JSON.stringify({ username: 'jatin', password: 'jatin-password' }),
+      });
+      assert.equal(proxyHttpsLogin.status, 200);
+      assert.match(proxyHttpsLogin.headers.get('set-cookie'), /;\s*Secure/i);
+    } finally {
+      if (prevTrust === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrust;
       await ctx.close();
     }
   });
