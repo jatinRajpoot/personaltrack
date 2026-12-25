@@ -3,10 +3,30 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { exec, spawn } = require('node:child_process');
+const { exec } = require('node:child_process');
+
+function loadLocalEnvFile(envPath) {
+  if (!fs.existsSync(envPath)) return;
+  const raw = fs.readFileSync(envPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadLocalEnvFile(path.join(__dirname, '.env'));
 
 const store = require('./public/store.js');
-const autopilot = require('./public/autopilot.js');
 const { createStorage } = require('./lib/storage.js');
 const auth = require('./lib/auth.js');
 
@@ -30,6 +50,12 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'same-origin',
+};
+
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -37,6 +63,7 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS,
     ...extraHeaders,
   });
   res.end(body);
@@ -45,23 +72,47 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
     req.on('data', (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        reject(new Error('Payload too large'));
-        req.destroy();
+        settled = true;
+        chunks.length = 0;
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        reject(err);
+        req.resume();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 function resolveStaticFile(urlPath) {
-  const cleanPath = decodeURIComponent(urlPath.split('?')[0]);
+  let cleanPath;
+  try {
+    cleanPath = decodeURIComponent(String(urlPath || '/').split('?')[0]);
+  } catch {
+    return null;
+  }
+  if (cleanPath.includes('\0')) return null;
 
   if (cleanPath.startsWith('/assets/')) {
     const rel = cleanPath.slice('/assets/'.length);
@@ -80,96 +131,6 @@ function resolveStaticFile(urlPath) {
   return null;
 }
 
-function sendWindowsDesktopNotification(title, body) {
-  if (process.platform !== 'win32' || process.env.K_SERVICE) return;
-  const safeTitle = String(title || 'PersonalTrack').replace(/[\r\n'"]+/g, ' ').slice(0, 90);
-  const safeBody = String(body || '').replace(/[\r\n'"]+/g, ' ').slice(0, 220);
-
-  const psScript = [
-    'Add-Type -AssemblyName System.Windows.Forms',
-    'Add-Type -AssemblyName System.Drawing',
-    '$n = New-Object System.Windows.Forms.NotifyIcon',
-    '$n.Icon = [System.Drawing.SystemIcons]::Information',
-    '$n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info',
-    `$n.BalloonTipTitle = '${safeTitle}'`,
-    `$n.BalloonTipText = '${safeBody}'`,
-    '$n.Visible = $true',
-    '$n.ShowBalloonTip(8000)',
-    'Start-Sleep -Seconds 6',
-    '$n.Dispose()',
-  ].join('; ');
-
-  try {
-    const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.unref();
-  } catch {
-    // Ignore notification errors
-  }
-}
-
-async function sendRemotePush(apConfig, title, body) {
-  const results = [];
-  const topic = String((apConfig && apConfig.ntfyTopic) || '').trim();
-  if (topic) {
-    const cleanTopic = topic.replace(/^https?:\/\/ntfy\.sh\//i, '').replace(/[^a-zA-Z0-9_-]/g, '');
-    if (cleanTopic) {
-      try {
-        const res = await fetch(`https://ntfy.sh/${encodeURIComponent(cleanTopic)}`, {
-          method: 'POST',
-          headers: {
-            Title: String(title || 'PersonalTrack').slice(0, 120),
-            Priority: 'default',
-          },
-          body: String(body || ''),
-        });
-        results.push({ channel: 'ntfy', ok: res.ok });
-      } catch (err) {
-        results.push({ channel: 'ntfy', ok: false, error: err.message });
-      }
-    }
-  }
-
-  const webhookUrl = String((apConfig && apConfig.webhookUrl) || '').trim();
-  if (webhookUrl && /^https?:\/\//i.test(webhookUrl)) {
-    try {
-      const res = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          content: `**${title}**\n${body}`,
-          text: `${title}: ${body}`,
-          title,
-          body,
-          source: 'PersonalTrack',
-        }),
-      });
-      results.push({ channel: 'webhook', ok: res.ok });
-    } catch (err) {
-      results.push({ channel: 'webhook', ok: false, error: err.message });
-    }
-  }
-
-  return results;
-}
-
-function isWindowsAutostartEnabled() {
-  if (process.platform !== 'win32' || !process.env.APPDATA || process.env.K_SERVICE) return false;
-  const shortcut = path.join(
-    process.env.APPDATA,
-    'Microsoft',
-    'Windows',
-    'Start Menu',
-    'Programs',
-    'Startup',
-    'PersonalTrackLifeOS.lnk'
-  );
-  return fs.existsSync(shortcut);
-}
-
 function isSecureRequest(req) {
   const proto = req.headers['x-forwarded-proto'];
   if (proto) return String(proto).split(',')[0].trim() === 'https';
@@ -177,52 +138,201 @@ function isSecureRequest(req) {
 }
 
 function getClientIp(req) {
-  const fwd = req.headers['x-forwarded-for'];
-  if (fwd) return String(fwd).split(',')[0].trim();
+  const trustProxy = Boolean(process.env.K_SERVICE || process.env.TRUST_PROXY === '1');
+  if (trustProxy) {
+    const fwd = req.headers['x-forwarded-for'];
+    if (fwd) {
+      const parts = String(fwd).split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
+    }
+  }
   return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
+function generateActivityEvents(prevState, nextState, actorId) {
+  if (!prevState || !nextState) return [];
+  const otherId = actorId === 'her' ? 'me' : 'her';
+  const actorName = (nextState.members && nextState.members[actorId] && nextState.members[actorId].name) || (actorId === 'her' ? 'Partner' : 'Jatin');
+  const now = new Date().toISOString();
+  const events = [];
+
+  const prevWorkMap = new Map((prevState.workItems || []).map((w) => [w.id, w]));
+  for (const w of nextState.workItems || []) {
+    const prev = prevWorkMap.get(w.id);
+    if (!prev) {
+      if (w.assignedTo === otherId && w.status !== 'done') {
+        events.push(store.normalizeActivityItem({
+          id: store.makeId('act'),
+          type: 'task_assigned',
+          actorId,
+          targetId: otherId,
+          entityId: w.id,
+          title: `${actorName} assigned a task to you`,
+          detail: w.title,
+          createdAt: now,
+          readBy: { [actorId]: true },
+        }));
+      }
+    } else {
+      if (prev.assignedTo !== w.assignedTo && w.assignedTo === otherId && w.status !== 'done') {
+        events.push(store.normalizeActivityItem({
+          id: store.makeId('act'),
+          type: 'task_reassigned',
+          actorId,
+          targetId: otherId,
+          entityId: w.id,
+          title: `${actorName} handed off a task to you`,
+          detail: w.title,
+          createdAt: now,
+          readBy: { [actorId]: true },
+        }));
+      }
+      if (prev.status !== 'done' && w.status === 'done' && (w.assignedBy === otherId || w.assignedTo === otherId)) {
+        events.push(store.normalizeActivityItem({
+          id: store.makeId('act'),
+          type: 'task_completed',
+          actorId,
+          targetId: otherId,
+          entityId: w.id,
+          title: `${actorName} completed a task`,
+          detail: w.title,
+          createdAt: now,
+          readBy: { [actorId]: true },
+        }));
+      }
+    }
+  }
+
+  const prevWishMap = new Map((prevState.wishlist || []).map((w) => [w.id, w]));
+  for (const w of nextState.wishlist || []) {
+    const prev = prevWishMap.get(w.id);
+    if (!prev && (w.forWho === 'both' || w.forWho === otherId)) {
+      events.push(store.normalizeActivityItem({
+        id: store.makeId('act'),
+        type: 'wish_added',
+        actorId,
+        targetId: otherId,
+        entityId: w.id,
+        title: `${actorName} added to wishlist`,
+        detail: w.title,
+        createdAt: now,
+        readBy: { [actorId]: true },
+      }));
+    } else if (prev && prev.status !== 'bought' && w.status === 'bought' && (w.forWho === 'both' || w.forWho === otherId)) {
+      events.push(store.normalizeActivityItem({
+        id: store.makeId('act'),
+        type: 'wish_bought',
+        actorId,
+        targetId: otherId,
+        entityId: w.id,
+        title: `${actorName} marked wishlist item bought`,
+        detail: w.title,
+        createdAt: now,
+        readBy: { [actorId]: true },
+      }));
+    }
+  }
+
+  return events.filter(Boolean);
+}
+
+function sendNtfyAlerts(state, events) {
+  const notif = state && state.settings && state.settings.notifications;
+  if (!notif || !notif.enabled || !notif.partnerAlerts || !notif.ntfyTopic || !events.length) return;
+  const topic = String(notif.ntfyTopic).replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!topic) return;
+
+  for (const ev of events.slice(0, 3)) {
+    const safeTitle = String(ev.title || 'PersonalTrack')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/[^\x20-\x7E]/g, '')
+      .trim() || 'PersonalTrack';
+    fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+      method: 'POST',
+      headers: {
+        Title: safeTitle,
+        Priority: ev.type === 'task_assigned' ? '4' : '3',
+        Tags: ev.type.startsWith('task') ? 'briefcase' : 'gift',
+      },
+      body: ev.detail || ev.title,
+    }).catch(() => {
+      // Best-effort external push; never fail state save
+    });
+  }
+}
+
+function buildNotificationDigest(state, userId) {
+  const uid = userId === 'her' ? 'her' : 'me';
+  const tz = (state.settings && state.settings.timezone) || store.DEFAULT_TZ;
+  const today = store.getDateKey(new Date(), tz);
+
+  const habitStats = store.getTodayHabitStats(state, uid, today);
+  const member = store.getMember(state, uid);
+  const remainingHabits = (member.habits || [])
+    .filter((h) => !store.isHabitDone(state, uid, h.id, today))
+    .map((h) => ({ id: h.id, title: h.title, timeHint: h.timeHint, reminderTime: h.reminderTime || '' }));
+
+  const overdueTasks = [];
+  const dueTodayTasks = [];
+  for (const w of state.workItems || []) {
+    if (w.status === 'done' || w.assignedTo !== uid || !w.dueDate) continue;
+    if (w.dueDate < today) overdueTasks.push({ id: w.id, title: w.title, dueDate: w.dueDate, priority: w.priority });
+    else if (w.dueDate === today) dueTodayTasks.push({ id: w.id, title: w.title, dueDate: w.dueDate, priority: w.priority });
+  }
+
+  const recentActivity = (state.activity || [])
+    .filter((ev) => ev && (ev.targetId === uid || ev.targetId === 'both') && ev.actorId !== uid)
+    .slice(0, 20)
+    .map((ev) => ({
+      ...ev,
+      unread: !(ev.readBy && ev.readBy[uid]),
+    }));
+
+  return {
+    today,
+    unreadCount: store.getUnreadActivityCount(state, uid),
+    habitStats,
+    remainingHabits,
+    overdueTasks,
+    dueTodayTasks,
+    recentActivity,
+  };
+}
+
 function createServer(options = {}) {
-  const storage = options.storage || createStorage({ dataDir: options.dataDir, gcsBucket: options.gcsBucket });
-  const disableNotifications = Boolean(options.disableNotifications);
-  const cronSecret = options.cronSecret || process.env.CRON_SECRET || '';
+  const storage = options.storage || createStorage({
+    dataDir: options.dataDir,
+    databaseUrl: options.databaseUrl,
+    gcsBucket: options.gcsBucket,
+  });
   const loginLimiter = new auth.RateLimiter(15, 15 * 60 * 1000);
 
-  let lastAutopilotTick = null;
-  let schedulerInterval = null;
   let cachedAuth = null;
   let cachedAuthAt = 0;
 
   async function loadAuthRecord(forceFresh = false) {
-    // Keep cache short (5s) so multi-instance or fresh setups never serve stale auth state
     if (!forceFresh && cachedAuth && Date.now() - cachedAuthAt < 5000) return cachedAuth;
     let rec = await storage.readJson(AUTH_OBJECT);
     if (!rec) {
-      rec = auth.createDefaultAuthRecord();
-      await storage.writeJson(AUTH_OBJECT, rec);
+      const outcome = await storage.updateJson(AUTH_OBJECT, (existing) => {
+        if (existing) return { data: existing, write: false };
+        return { data: auth.createDefaultAuthRecord(), write: true };
+      });
+      rec = outcome.data;
     } else if (!rec.sessionSecret) {
-      rec.sessionSecret = process.env.SESSION_SECRET || auth.createDefaultAuthRecord().sessionSecret;
-      await storage.writeJson(AUTH_OBJECT, rec);
+      const outcome = await storage.updateJson(AUTH_OBJECT, (existing) => {
+        const base = existing || auth.createDefaultAuthRecord();
+        if (!base.sessionSecret) {
+          base.sessionSecret = process.env.SESSION_SECRET || auth.createDefaultAuthRecord().sessionSecret;
+          return { data: base, write: true };
+        }
+        return { data: base, write: false };
+      });
+      rec = outcome.data;
     }
     cachedAuth = rec;
     cachedAuthAt = Date.now();
     return rec;
-  }
-
-  async function saveAuthRecord(rec) {
-    cachedAuth = rec;
-    cachedAuthAt = Date.now();
-    await storage.writeJson(AUTH_OBJECT, rec);
-  }
-
-  async function loadOrInitState() {
-    const raw = await storage.readJson(STATE_OBJECT);
-    if (!raw) {
-      const fresh = autopilot.ensureAutopilotState(store.createStarterState());
-      await storage.writeJson(STATE_OBJECT, fresh);
-      return fresh;
-    }
-    return autopilot.ensureAutopilotState(store.normalizeState(raw));
   }
 
   async function getSessionUser(req) {
@@ -230,8 +340,7 @@ function createServer(options = {}) {
     if (!authRec.configured) {
       return { authRec, session: null, allowed: false };
     }
-    const cookies = auth.parseCookies(req.headers.cookie);
-    const token = cookies[auth.SESSION_COOKIE];
+    const token = auth.extractSessionToken(req);
     const session = auth.verifySession(token, authRec.sessionSecret);
     if (!session) {
       return { authRec, session: null, allowed: false };
@@ -247,75 +356,18 @@ function createServer(options = {}) {
     };
   }
 
-  async function runAutopilotTick(now = new Date()) {
-    lastAutopilotTick = now.toISOString();
-    const state = await loadOrInitState();
-    const tz = (state.settings && state.settings.timezone) || store.DEFAULT_TZ;
-    const todayKey = store.getDateKey(now, tz);
-    const { changed, actions } = autopilot.runDailyAutopilot(state, todayKey);
-
-    const remindersSent = [];
-    const dueReminders = autopilot.getDueReminders(state, now);
-    for (const rem of dueReminders) {
-      remindersSent.push(rem);
-      if (!disableNotifications) {
-        if (state.autopilot.desktopNotifications) {
-          sendWindowsDesktopNotification(rem.title, rem.body);
-        }
-        await sendRemotePush(state.autopilot, rem.title, rem.body);
-      }
-      state.autopilotLog.unshift({
-        id: store.makeId('ap'),
-        at: now.toISOString(),
-        message: `Sent alert: ${rem.title} — ${rem.body}`,
-      });
-    }
-
-    let backedUp = false;
-    if (state.autopilot.enabled && state.autopilot.autoBackupDaily && state.autopilot.lastBackupDate !== todayKey) {
-      await storage.saveBackup(`auto-${todayKey}.json`, state);
-      state.autopilot.lastBackupDate = todayKey;
-      backedUp = true;
-    }
-
-    if (changed || remindersSent.length > 0 || backedUp) {
-      state.meta.updatedAt = now.toISOString();
-      state.meta.revision = (Number(state.meta.revision) || 1) + 1;
-      await storage.writeJson(STATE_OBJECT, state);
-    }
-
-    return { actions, remindersSent, backedUp, state };
-  }
-
   const server = http.createServer(async (req, res) => {
     const method = req.method || 'GET';
     const urlPath = (req.url || '/').split('?')[0];
 
     try {
-      // Public health endpoint (Cloud Run liveness probe)
+      // Public health endpoint
       if (urlPath === '/api/health' && method === 'GET') {
         return sendJson(res, 200, {
           ok: true,
-          mode: storage.mode === 'gcs' ? 'cloud' : 'local',
+          mode: storage.mode === 'local' ? 'local' : 'cloud',
           storage: storage.mode,
-          autostartInstalled: isWindowsAutostartEnabled(),
-          lastAutopilotTick,
           timestamp: new Date().toISOString(),
-        });
-      }
-
-      // Cloud Scheduler cron endpoint (secret header protected)
-      if (urlPath === '/api/cron/autopilot' && method === 'POST') {
-        const provided = req.headers['x-cron-secret'] || '';
-        if (!cronSecret || provided !== cronSecret) {
-          return sendJson(res, 403, { ok: false, error: 'Forbidden' });
-        }
-        const result = await runAutopilotTick(new Date());
-        return sendJson(res, 200, {
-          ok: true,
-          actions: result.actions.length,
-          remindersSent: result.remindersSent.length,
-          backedUp: result.backedUp,
         });
       }
 
@@ -327,20 +379,19 @@ function createServer(options = {}) {
           ...auth.sanitizeAuthPublic(authRec),
           authenticated: allowed,
           user: session,
-          mode: storage.mode === 'gcs' ? 'cloud' : 'local',
+          mode: storage.mode === 'local' ? 'local' : 'cloud',
         });
       }
 
       if (urlPath === '/api/auth/setup' && method === 'POST') {
-        const authRec = await loadAuthRecord(true);
-        if (authRec.configured) {
-          return sendJson(res, 409, { ok: false, error: 'Workspace accounts are already set up. Please sign in.' });
-        }
         const raw = await readRequestBody(req);
         let body;
         try {
           body = JSON.parse(raw);
         } catch {
+          return sendJson(res, 400, { ok: false, error: 'Invalid request body' });
+        }
+        if (!isPlainObject(body)) {
           return sendJson(res, 400, { ok: false, error: 'Invalid request body' });
         }
 
@@ -359,26 +410,46 @@ function createServer(options = {}) {
           return sendJson(res, 400, { ok: false, error: 'Choose two different usernames so you can each sign in separately.' });
         }
 
-        authRec.configured = true;
-        authRec.accounts.me = { id: 'me', name: meName, username: meUser, passwordHash: auth.hashPassword(mePass) };
-        authRec.accounts.her = { id: 'her', name: herName, username: herUser, passwordHash: auth.hashPassword(herPass) };
-        await saveAuthRecord(authRec);
+        const setupResult = await storage.updateJson(AUTH_OBJECT, (existing) => {
+          const rec = existing || auth.createDefaultAuthRecord();
+          if (rec.configured) {
+            return { data: rec, write: false, conflict: true };
+          }
+          if (!rec.sessionSecret) {
+            rec.sessionSecret = process.env.SESSION_SECRET || auth.createDefaultAuthRecord().sessionSecret;
+          }
+          rec.configured = true;
+          rec.accounts.me = { id: 'me', name: meName, username: meUser, passwordHash: auth.hashPassword(mePass) };
+          rec.accounts.her = { id: 'her', name: herName, username: herUser, passwordHash: auth.hashPassword(herPass) };
+          return { data: rec, write: true, conflict: false };
+        });
 
-        // Sync display names into shared workspace state immediately
-        const state = await loadOrInitState();
-        state.members.me.name = meName;
-        state.members.her.name = herName;
-        state.meta.updatedAt = new Date().toISOString();
-        state.meta.revision = (Number(state.meta.revision) || 1) + 1;
-        await storage.writeJson(STATE_OBJECT, state);
+        if (setupResult.conflict) {
+          return sendJson(res, 409, { ok: false, error: 'Workspace accounts are already set up. Please sign in.' });
+        }
+
+        const authRec = setupResult.data;
+        cachedAuth = authRec;
+        cachedAuthAt = Date.now();
+
+        await storage.updateJson(STATE_OBJECT, (existing) => {
+          const state = existing ? store.normalizeState(existing) : store.createStarterState();
+          state.members.me.name = meName;
+          state.members.her.name = herName;
+          state.meta.updatedAt = new Date().toISOString();
+          state.meta.revision = (Number(state.meta.revision) || 1) + 1;
+          return { data: state, write: true };
+        });
 
         const token = auth.signSession({ uid: 'me', exp: Date.now() + auth.SESSION_TTL_MS }, authRec.sessionSecret);
+        const isNativeClient = String(req.headers['x-pt-client'] || '').toLowerCase() === 'android';
         return sendJson(
           res,
           200,
           {
             ok: true,
             user: { id: 'me', name: meName, username: meUser },
+            ...(isNativeClient ? { sessionToken: token } : {}),
             ...auth.sanitizeAuthPublic(authRec),
           },
           { 'Set-Cookie': auth.buildSessionCookie(token, isSecureRequest(req)) }
@@ -401,6 +472,9 @@ function createServer(options = {}) {
         } catch {
           return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
         }
+        if (!isPlainObject(body)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+        }
         const username = auth.normalizeUsername(body.username);
         const password = String(body.password || '');
 
@@ -412,12 +486,14 @@ function createServer(options = {}) {
 
         loginLimiter.reset(ip);
         const token = auth.signSession({ uid: account.id, exp: Date.now() + auth.SESSION_TTL_MS }, authRec.sessionSecret);
+        const isNativeClient = String(req.headers['x-pt-client'] || '').toLowerCase() === 'android';
         return sendJson(
           res,
           200,
           {
             ok: true,
             user: { id: account.id, name: account.name, username: account.username },
+            ...(isNativeClient ? { sessionToken: token } : {}),
             ...auth.sanitizeAuthPublic(authRec),
           },
           { 'Set-Cookie': auth.buildSessionCookie(token, isSecureRequest(req)) }
@@ -434,7 +510,7 @@ function createServer(options = {}) {
       }
 
       if (urlPath === '/api/auth/update-account' && method === 'POST') {
-        const { authRec, allowed } = await getSessionUser(req);
+        const { allowed } = await getSessionUser(req);
         if (!allowed) return sendJson(res, 401, { ok: false, error: 'Sign in required' });
 
         const raw = await readRequestBody(req);
@@ -444,56 +520,129 @@ function createServer(options = {}) {
         } catch {
           return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
         }
+        if (!isPlainObject(body)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+        }
 
         const targetId = body.accountId === 'her' ? 'her' : 'me';
         const otherId = targetId === 'me' ? 'her' : 'me';
-        const target = authRec.accounts[targetId];
 
-        const nextName = String(body.name || target.name).trim();
-        const nextUser = auth.normalizeUsername(body.username || target.username);
-        const nextPass = String(body.newPassword || '');
+        const updateResult = await storage.updateJson(AUTH_OBJECT, (existing) => {
+          const rec = existing || auth.createDefaultAuthRecord();
+          const target = rec.accounts[targetId];
+          const nextName = String(body.name || target.name).trim();
+          const nextUser = auth.normalizeUsername(body.username || target.username);
+          const nextPass = String(body.newPassword || '');
 
-        if (!nextName || !nextUser) {
-          return sendJson(res, 400, { ok: false, error: 'Name and username are required.' });
+          if (!nextName || !nextUser) {
+            return { data: rec, write: false, errorStatus: 400, error: 'Name and username are required.' };
+          }
+          if (nextUser === rec.accounts[otherId].username) {
+            return { data: rec, write: false, errorStatus: 400, error: 'Username is already used by the other account.' };
+          }
+          if (nextPass && nextPass.length < 4) {
+            return { data: rec, write: false, errorStatus: 400, error: 'New password must be at least 4 characters.' };
+          }
+
+          target.name = nextName;
+          target.username = nextUser;
+          if (nextPass) target.passwordHash = auth.hashPassword(nextPass);
+          return { data: rec, write: true, nextName };
+        });
+
+        if (updateResult.error) {
+          return sendJson(res, updateResult.errorStatus || 400, { ok: false, error: updateResult.error });
         }
-        if (nextUser === authRec.accounts[otherId].username) {
-          return sendJson(res, 400, { ok: false, error: 'Username is already used by the other account.' });
-        }
-        if (nextPass && nextPass.length < 4) {
-          return sendJson(res, 400, { ok: false, error: 'New password must be at least 4 characters.' });
-        }
 
-        target.name = nextName;
-        target.username = nextUser;
-        if (nextPass) target.passwordHash = auth.hashPassword(nextPass);
-        await saveAuthRecord(authRec);
+        cachedAuth = updateResult.data;
+        cachedAuthAt = Date.now();
 
-        const state = await loadOrInitState();
-        state.members[targetId].name = nextName;
-        state.meta.updatedAt = new Date().toISOString();
-        state.meta.revision = (Number(state.meta.revision) || 1) + 1;
-        await storage.writeJson(STATE_OBJECT, state);
+        const stateOutcome = await storage.updateJson(STATE_OBJECT, (existing) => {
+          const state = existing ? store.normalizeState(existing) : store.createStarterState();
+          state.members[targetId].name = updateResult.nextName;
+          state.meta.updatedAt = new Date().toISOString();
+          state.meta.revision = (Number(state.meta.revision) || 1) + 1;
+          return { data: state, write: true };
+        });
 
         return sendJson(res, 200, {
           ok: true,
-          ...auth.sanitizeAuthPublic(authRec),
+          revision: stateOutcome.data.meta.revision,
+          ...auth.sanitizeAuthPublic(updateResult.data),
         });
       }
 
       // ---- PROTECTED API ENDPOINTS ----
+      let activeSession = null;
       if (urlPath.startsWith('/api/')) {
-        const { allowed } = await getSessionUser(req);
-        if (!allowed) {
+        const authCheck = await getSessionUser(req);
+        if (!authCheck.allowed) {
           return sendJson(res, 401, { ok: false, error: 'Sign in required' });
         }
+        activeSession = authCheck.session;
       }
 
       if (urlPath === '/api/state/version' && method === 'GET') {
         const raw = await storage.readJson(STATE_OBJECT);
+        const normalized = raw ? store.normalizeState(raw) : null;
         return sendJson(res, 200, {
           ok: true,
-          revision: (raw && raw.meta && raw.meta.revision) || 0,
-          updatedAt: (raw && raw.meta && raw.meta.updatedAt) || null,
+          revision: (normalized && normalized.meta && normalized.meta.revision) || 0,
+          updatedAt: (normalized && normalized.meta && normalized.meta.updatedAt) || null,
+          unreadCount: normalized ? store.getUnreadActivityCount(normalized, activeSession.id) : 0,
+          serverTime: new Date().toISOString(),
+        });
+      }
+
+      if (urlPath === '/api/notifications' && method === 'GET') {
+        const raw = await storage.readJson(STATE_OBJECT);
+        const state = raw ? store.normalizeState(raw) : store.createStarterState();
+        return sendJson(res, 200, {
+          ok: true,
+          revision: state.meta.revision || 0,
+          ...buildNotificationDigest(state, activeSession.id),
+        });
+      }
+
+      if (urlPath === '/api/notifications/read' && method === 'POST') {
+        const raw = await readRequestBody(req);
+        let body = {};
+        if (raw && raw.trim()) {
+          try {
+            body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+          }
+          if (!isPlainObject(body)) {
+            return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+          }
+        }
+        const ids = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
+        const uid = activeSession.id;
+
+        const outcome = await storage.updateJson(STATE_OBJECT, (existing) => {
+          if (!existing) return { data: store.createStarterState(), write: false, changed: false };
+          const state = store.normalizeState(existing);
+          let changed = false;
+          for (const ev of state.activity || []) {
+            if (!ev) continue;
+            if (ev.actorId === uid || (ev.targetId !== uid && ev.targetId !== 'both')) continue;
+            if (ids && !ids.has(ev.id)) continue;
+            if (!ev.readBy[uid]) {
+              ev.readBy[uid] = true;
+              changed = true;
+            }
+          }
+          if (!changed) return { data: state, write: false, changed: false };
+          state.meta.updatedAt = new Date().toISOString();
+          state.meta.revision = (Number(state.meta.revision) || 1) + 1;
+          return { data: state, write: true, changed: true };
+        });
+
+        return sendJson(res, 200, {
+          ok: true,
+          revision: outcome.data.meta.revision || 0,
+          unreadCount: store.getUnreadActivityCount(outcome.data, uid),
         });
       }
 
@@ -502,8 +651,12 @@ function createServer(options = {}) {
         if (!raw) {
           return sendJson(res, 200, { empty: true, state: null });
         }
-        const normalized = autopilot.ensureAutopilotState(store.normalizeState(raw));
-        return sendJson(res, 200, { empty: false, state: normalized });
+        const normalized = store.normalizeState(raw);
+        return sendJson(res, 200, {
+          empty: false,
+          state: normalized,
+          unreadCount: store.getUnreadActivityCount(normalized, activeSession.id),
+        });
       }
 
       if (urlPath === '/api/state' && method === 'PUT') {
@@ -517,16 +670,71 @@ function createServer(options = {}) {
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           return sendJson(res, 400, { ok: false, error: 'State must be a JSON object' });
         }
-        const current = await storage.readJson(STATE_OBJECT);
-        const nextRev = ((current && current.meta && Number(current.meta.revision)) || 0) + 1;
-        parsed.meta = {
-          ...(parsed.meta || {}),
-          version: 2,
-          revision: nextRev,
-          updatedAt: new Date().toISOString(),
-        };
-        await storage.writeJson(STATE_OBJECT, parsed);
-        return sendJson(res, 200, { ok: true, revision: nextRev, savedAt: parsed.meta.updatedAt });
+
+        // Accept either raw state object (legacy/v3) or { state, baseRevision } envelope
+        let incomingRaw = parsed;
+        let baseRevision = null;
+        if (parsed.state && typeof parsed.state === 'object' && !Array.isArray(parsed.state)) {
+          incomingRaw = parsed.state;
+          if (parsed.baseRevision !== undefined && parsed.baseRevision !== null) {
+            baseRevision = Number(parsed.baseRevision);
+          }
+        } else if (req.headers['x-base-revision'] !== undefined) {
+          baseRevision = Number(req.headers['x-base-revision']);
+        }
+        if (baseRevision !== null && !Number.isFinite(baseRevision)) {
+          baseRevision = null;
+        }
+
+        const actorId = activeSession.id;
+        let generatedEvents = [];
+
+        const outcome = await storage.updateJson(STATE_OBJECT, (existing) => {
+          const current = existing ? store.normalizeState(existing) : null;
+          const currentRev = (current && current.meta && Number(current.meta.revision)) || 0;
+          const incoming = store.normalizeState(incomingRaw);
+
+          let finalState;
+          let merged = false;
+          if (current && baseRevision !== null && baseRevision < currentRev) {
+            finalState = store.mergeStates(current, incoming);
+            merged = true;
+          } else {
+            finalState = incoming;
+            // Always preserve server-side activity events & merged readBy flags so a stale client never drops alerts
+            if (current) {
+              finalState.activity = store.mergeActivityLists(current.activity, finalState.activity);
+            }
+          }
+
+          generatedEvents = generateActivityEvents(current, finalState, actorId);
+          if (generatedEvents.length > 0) {
+            finalState.activity = [...generatedEvents, ...(finalState.activity || [])].slice(0, 40);
+          }
+
+          const nextRev = currentRev + 1;
+          finalState.meta = {
+            ...(finalState.meta || {}),
+            version: store.SCHEMA_VERSION,
+            revision: nextRev,
+            updatedAt: new Date().toISOString(),
+          };
+          return { data: finalState, write: true, merged };
+        });
+
+        const saved = outcome.data;
+        if (generatedEvents.length > 0) {
+          sendNtfyAlerts(saved, generatedEvents);
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          revision: saved.meta.revision,
+          savedAt: saved.meta.updatedAt,
+          merged: Boolean(outcome.merged),
+          ...(outcome.merged || generatedEvents.length > 0 ? { state: saved } : {}),
+          unreadCount: store.getUnreadActivityCount(saved, actorId),
+        });
       }
 
       if (urlPath === '/api/backup' && method === 'POST') {
@@ -539,42 +747,8 @@ function createServer(options = {}) {
         return sendJson(res, 200, { ok: true, backupPath });
       }
 
-      if (urlPath === '/api/autopilot/status' && method === 'GET') {
-        const state = await storage.readJson(STATE_OBJECT);
-        return sendJson(res, 200, {
-          ok: true,
-          mode: storage.mode === 'gcs' ? 'cloud' : 'local',
-          schedulerRunning: Boolean(schedulerInterval) || storage.mode === 'gcs',
-          autostartInstalled: isWindowsAutostartEnabled(),
-          lastAutopilotTick,
-          enabled: state ? Boolean(state.autopilot && state.autopilot.enabled) : true,
-          lastDailyRunDate: state && state.autopilot ? state.autopilot.lastDailyRunDate : null,
-          lastBackupDate: state && state.autopilot ? state.autopilot.lastBackupDate : null,
-        });
-      }
-
-      if (urlPath === '/api/autopilot/run' && method === 'POST') {
-        const result = await runAutopilotTick(new Date());
-        return sendJson(res, 200, {
-          ok: true,
-          actions: result.actions,
-          remindersSent: result.remindersSent.length,
-          backedUp: result.backedUp,
-          state: result.state,
-        });
-      }
-
-      if (urlPath === '/api/autopilot/test-notify' && method === 'POST') {
-        const state = await loadOrInitState();
-        const guidance = autopilot.getCurrentGuidance(state, new Date(), 'me');
-        const title = `PersonalTrack — ${guidance.block}`;
-        const body = guidance.headline;
-        let remote = [];
-        if (!disableNotifications) {
-          sendWindowsDesktopNotification(title, body);
-          remote = await sendRemotePush(state.autopilot, title, body);
-        }
-        return sendJson(res, 200, { ok: true, title, body, remote });
+      if (urlPath.startsWith('/api/')) {
+        return sendJson(res, 404, { ok: false, error: 'Not found' });
       }
 
       if (method !== 'GET' && method !== 'HEAD') {
@@ -583,7 +757,7 @@ function createServer(options = {}) {
 
       const filePath = resolveStaticFile(urlPath);
       if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
         res.end('Not found');
         return;
       }
@@ -591,31 +765,30 @@ function createServer(options = {}) {
       const ext = path.extname(filePath).toLowerCase();
       const contentType = MIME_TYPES[ext] || 'application/octet-stream';
       const content = fs.readFileSync(filePath);
-      res.writeHead(200, {
+      const headers = {
         'Content-Type': contentType,
-        'Cache-Control': 'no-cache',
-      });
+        'Cache-Control': urlPath === '/sw.js' ? 'no-cache, no-store, must-revalidate' : 'no-cache',
+        ...SECURITY_HEADERS,
+      };
+      if (urlPath === '/sw.js') {
+        headers['Service-Worker-Allowed'] = '/';
+      }
+      res.writeHead(200, headers);
       if (method === 'HEAD') res.end();
       else res.end(content);
     } catch (err) {
+      if (err && (err.statusCode === 413 || err.message === 'Payload too large')) {
+        return sendJson(res, 413, { ok: false, error: 'Payload too large' }, { Connection: 'close' });
+      }
       sendJson(res, 500, { ok: false, error: err.message || 'Internal server error' });
     }
   });
 
-  if (!options.disableScheduler && !process.env.K_SERVICE) {
-    setTimeout(() => {
-      runAutopilotTick(new Date()).catch(() => {});
-    }, 1500);
-    schedulerInterval = setInterval(() => {
-      runAutopilotTick(new Date()).catch(() => {});
-    }, 60 * 1000);
-    schedulerInterval.unref();
-  }
+  server.storageMode = storage.mode;
 
   server.on('close', () => {
-    if (schedulerInterval) {
-      clearInterval(schedulerInterval);
-      schedulerInterval = null;
+    if (typeof storage.close === 'function') {
+      storage.close().catch(() => {});
     }
   });
 
@@ -635,7 +808,7 @@ if (require.main === module) {
     const displayHost = BIND_HOST === '0.0.0.0' ? 'localhost' : BIND_HOST;
     const url = `http://${displayHost}:${DEFAULT_PORT}`;
     console.log('');
-    console.log(`  PersonalTrack shared workspace running on ${url} (storage: ${process.env.GCS_BUCKET ? 'gcs' : 'local'})`);
+    console.log(`  PersonalTrack running on ${url} (storage: ${server.storageMode})`);
     console.log('');
     if (shouldOpen && !process.env.K_SERVICE) {
       openBrowser(url);

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PersonalTrack</string>
+    <string name="widget_today_label">PersonalTrack Today</string>
+    <string name="widget_today_desc">Today\'s habit completion &amp; due task count at a glance</string>
+    <string name="widget_today_subtitle_default">Today at a glance</string>
+    <string name="widget_refresh_desc">Refresh widget</string>
+    <string name="widget_open_label">Open</string>
+    <string name="widget_habits_heading">HABITS</string>
+    <string name="widget_tasks_heading">DUE TASKS</string>
+</resources>

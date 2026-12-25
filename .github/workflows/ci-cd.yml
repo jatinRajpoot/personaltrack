@@ -1,4 +1,4 @@
-name: CI/CD — Test & Deploy to Cloud Run
+name: CI/CD — Test, Android APK & Deploy to Cloud Run
 
 on:
   push:
@@ -26,12 +26,58 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
 
-      - name: Run smoke & integration test suite
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full automated test suite
         run: npm test
 
       - name: Verify Docker container builds cleanly
         run: docker build -t personaltrack:ci .
+
+  android:
+    name: Build Android Release APK
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Build release APK
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Verify release APK size (< 1 MB)
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          SIZE=$(stat -c%s "$APK")
+          echo "Release APK size: $SIZE bytes"
+          ls -lh "$APK"
+          test "$SIZE" -lt 1048576
+
+      - name: Upload Android Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: personaltrack-android-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+          if-no-files-found: error
 
   deploy:
     name: Deploy to Google Cloud Run

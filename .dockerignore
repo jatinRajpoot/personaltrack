@@ -1,7 +1,11 @@
 .git
 .gitignore
+.env
+.env.*
+node_modules
 data
 tests
+android
 *.bat
 *.vbs
 README.md

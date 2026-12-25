@@ -1,4 +1,28 @@
-data/
+# Runtime data & local secrets
+/data/
 node_modules/
+.env
+.env.*
+!.env.example
+
+# OS & temp artifacts
 .DS_Store
 Thumbs.db
+*.tmp
+*.log
+coverage/
+.nyc_output/
+
+# Android build & IDE artifacts
+android/.gradle/
+android/local.properties
+android/app/build/
+android/build/
+android/.idea/
+android/.cxx/
+android/captures/
+android/app/release/
+android/**/*.apk
+android/**/*.aab
+*.iml
+*.hprof

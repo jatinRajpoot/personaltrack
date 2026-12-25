@@ -1,0 +1,252 @@
+package com.personaltrack.app.data
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class UnauthorizedException(message: String = "Sign in required") : IOException(message)
+
+data class LoginResult(
+    val user: AuthAccount,
+    val sessionToken: String,
+    val accounts: List<AuthAccount>
+)
+
+data class VersionResult(
+    val revision: Int,
+    val unreadCount: Int,
+    val updatedAt: String?
+)
+
+data class PutStateResult(
+    val revision: Int,
+    val merged: Boolean,
+    val state: AppState?,
+    val unreadCount: Int
+)
+
+class ApiClient {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private fun normalizeBaseUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
+    private fun buildReq(baseUrl: String, path: String, token: String?): Request.Builder {
+        val b = Request.Builder()
+            .url("${normalizeBaseUrl(baseUrl)}$path")
+            .header("X-PT-Client", "android")
+            .header("Cache-Control", "no-store")
+        if (!token.isNullOrBlank()) {
+            b.header("X-Session-Token", token)
+        }
+        return b
+    }
+
+    fun getAuthStatus(baseUrl: String, token: String?): AuthStatus {
+        val req = buildReq(baseUrl, "/api/auth/status", token).get().build()
+        client.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IOException("Server returned ${res.code}")
+            val j = JSONObject(body)
+            val accounts = parseAccounts(j)
+            val userObj = j.optJSONObject("user")
+            val user = if (userObj != null) {
+                AuthAccount(
+                    id = userObj.optString("id", "me"),
+                    name = userObj.optString("name", "Jatin"),
+                    username = userObj.optString("username", "jatin")
+                )
+            } else null
+            return AuthStatus(
+                configured = j.optBoolean("configured", false),
+                authenticated = j.optBoolean("authenticated", false),
+                user = user,
+                accounts = accounts,
+                mode = j.optString("mode", "cloud")
+            )
+        }
+    }
+
+    fun login(baseUrl: String, username: String, password: String): LoginResult {
+        val payload = JSONObject().apply {
+            put("username", username.trim())
+            put("password", password)
+        }.toString()
+        val req = buildReq(baseUrl, "/api/auth/login", null)
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            val j = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+            if (!res.isSuccessful) {
+                throw IOException(j.optString("error", "Sign in failed (${res.code})"))
+            }
+            val u = j.getJSONObject("user")
+            val token = j.optString("sessionToken", "").ifBlank {
+                // Fallback: extract pt_session cookie if talking to an older server build
+                extractCookieToken(res.headers("Set-Cookie"))
+            }
+            if (token.isBlank()) throw IOException("Server did not return a session token")
+            return LoginResult(
+                user = AuthAccount(u.optString("id", "me"), u.optString("name", "Jatin"), u.optString("username", username)),
+                sessionToken = token,
+                accounts = parseAccounts(j)
+            )
+        }
+    }
+
+    fun setup(
+        baseUrl: String,
+        meName: String, meUser: String, mePass: String,
+        herName: String, herUser: String, herPass: String
+    ): LoginResult {
+        val payload = JSONObject().apply {
+            put("me", JSONObject().apply {
+                put("name", meName.trim())
+                put("username", meUser.trim())
+                put("password", mePass)
+            })
+            put("her", JSONObject().apply {
+                put("name", herName.trim())
+                put("username", herUser.trim())
+                put("password", herPass)
+            })
+        }.toString()
+        val req = buildReq(baseUrl, "/api/auth/setup", null)
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            val j = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+            if (!res.isSuccessful) {
+                throw IOException(j.optString("error", "Setup failed (${res.code})"))
+            }
+            val u = j.getJSONObject("user")
+            val token = j.optString("sessionToken", "").ifBlank {
+                extractCookieToken(res.headers("Set-Cookie"))
+            }
+            return LoginResult(
+                user = AuthAccount(u.optString("id", "me"), u.optString("name", meName), u.optString("username", meUser)),
+                sessionToken = token,
+                accounts = parseAccounts(j)
+            )
+        }
+    }
+
+    fun getVersion(baseUrl: String, token: String): VersionResult {
+        val req = buildReq(baseUrl, "/api/state/version", token).get().build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 401) throw UnauthorizedException()
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IOException("Version check failed (${res.code})")
+            val j = JSONObject(body)
+            return VersionResult(
+                revision = j.optInt("revision", 0),
+                unreadCount = j.optInt("unreadCount", 0),
+                updatedAt = if (j.isNull("updatedAt")) null else j.optString("updatedAt", "")
+            )
+        }
+    }
+
+    fun getState(baseUrl: String, token: String): AppState? {
+        val req = buildReq(baseUrl, "/api/state", token).get().build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 401) throw UnauthorizedException()
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IOException("Load state failed (${res.code})")
+            val j = JSONObject(body)
+            if (j.optBoolean("empty", false) || j.isNull("state")) return null
+            return StateJson.fromJson(j.optJSONObject("state"))
+        }
+    }
+
+    fun putState(baseUrl: String, token: String, state: AppState, baseRevision: Int): PutStateResult {
+        val envelope = JSONObject().apply {
+            put("state", StateJson.toJson(state))
+            put("baseRevision", baseRevision)
+        }.toString()
+        val req = buildReq(baseUrl, "/api/state", token)
+            .header("X-Base-Revision", baseRevision.toString())
+            .put(envelope.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 401) throw UnauthorizedException()
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IOException("Save failed (${res.code})")
+            val j = JSONObject(body)
+            val returnedState = if (!j.isNull("state")) StateJson.fromJson(j.optJSONObject("state")) else null
+            return PutStateResult(
+                revision = j.optInt("revision", baseRevision + 1),
+                merged = j.optBoolean("merged", false),
+                state = returnedState,
+                unreadCount = j.optInt("unreadCount", 0)
+            )
+        }
+    }
+
+    fun markNotificationsRead(baseUrl: String, token: String): Int {
+        val req = buildReq(baseUrl, "/api/notifications/read", token)
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 401) throw UnauthorizedException()
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw IOException("Mark read failed (${res.code})")
+            val j = JSONObject(body)
+            return j.optInt("revision", 0)
+        }
+    }
+
+    fun createBackup(baseUrl: String, token: String) {
+        val req = buildReq(baseUrl, "/api/backup", token)
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 401) throw UnauthorizedException()
+            if (!res.isSuccessful) throw IOException("Backup failed (${res.code})")
+        }
+    }
+
+    private fun parseAccounts(j: JSONObject): List<AuthAccount> {
+        val arr = j.optJSONArray("accounts") ?: return emptyList()
+        val list = ArrayList<AuthAccount>(arr.length())
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            list.add(
+                AuthAccount(
+                    id = a.optString("id", if (i == 1) "her" else "me"),
+                    name = a.optString("name", ""),
+                    username = a.optString("username", "")
+                )
+            )
+        }
+        return list
+    }
+
+    private fun extractCookieToken(setCookies: List<String>): String {
+        for (line in setCookies) {
+            val first = line.split(";").firstOrNull()?.trim() ?: continue
+            if (first.startsWith("pt_session=")) {
+                return java.net.URLDecoder.decode(first.removePrefix("pt_session="), "UTF-8")
+            }
+        }
+        return ""
+    }
+}

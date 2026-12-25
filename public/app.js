@@ -1,55 +1,78 @@
 (function () {
   'use strict';
 
-  const S = window.PersonalTrackStore;
-  const AP = window.PersonalTrackAutopilot;
+  const store = window.PersonalTrackStore;
+  const SYNC_INTERVAL_MS = 15000;
+  const VALID_VIEWS = ['habits', 'work', 'wishlist'];
+  const HINT_ORDER = { morning: 0, anytime: 1, evening: 2 };
+  const PRIORITY_ORDER = { high: 0, medium: 1, low: 2 };
+  const STATUS_ORDER = { in_progress: 0, pending: 1, done: 2 };
+  const CURRENCIES = ['₹', '$', '€', '£'];
+  const TIMEZONES = ['Asia/Kolkata', 'UTC', 'America/New_York', 'America/Los_Angeles', 'Europe/London', 'Asia/Dubai', 'Asia/Singapore'];
+  const PWA_DISMISS_KEY = 'pt_pwa_install_dismissed_v1';
+  const OFFLINE_CACHE_KEY = 'pt_cached_state_v3';
+  const OFFLINE_AUTH_KEY = 'pt_cached_auth_v3';
+  const NOTIF_FIRED_KEY = 'pt_notif_fired_v1';
+  const SAVE_DEBOUNCE_MS = 280;
 
-  let state = AP.ensureAutopilotState(S.createStarterState());
-  let currentView = 'today'; // 'today' | 'work' | 'together' | 'autopilot'
-  let serverAvailable = false;
-  let authState = { configured: false, authenticated: false, user: null, accounts: [] };
-  let activeMember = 'me';
-  let lastKnownRevision = 0;
-  let autopilotStatus = { schedulerRunning: false, mode: 'local' };
-
-  // Bulletproof sequential save queue (never drops rapid clicks)
-  let saveDebounce = null;
-  let saveInFlight = false;
-  let saveQueued = false;
-
-  let cashflowFilter = 'active';
-  let partnerOwnerFilter = 'all';
-
-  const timer = {
-    totalSeconds: 25 * 60,
-    remainingSeconds: 25 * 60,
-    running: false,
-    intervalId: null,
-    taskTitle: 'Focused work session',
-    pillar: 'career',
+  const app = {
+    auth: {
+      configured: false,
+      authenticated: false,
+      user: null,
+      accounts: [],
+      mode: 'local',
+    },
+    pwa: {
+      deferredPrompt: null,
+      isStandalone: false,
+      isIOS: false,
+      isMobile: false,
+    },
+    state: store.createStarterState(),
+    ui: {
+      view: 'habits',
+      activeMember: 'me',    // Single global active user controlled ONLY from top bar
+      habitDays: window.innerWidth <= 768 ? 7 : 14,
+      workProject: 'all',    // 'all' | 'standalone' | projectId
+      workStatus: 'pending', // 'pending' | 'done' | 'all'
+      workOwner: 'all',      // 'all' | 'mine' | 'assigned_to_me' | 'assigned_by_me' | 'partner'
+      workSearch: '',
+      quickAssignTo: null,   // defaults to activeUserId()
+      wishStatus: 'wanted',  // 'wanted' | 'bought' | 'all'
+      wishScope: 'all',      // 'all' | 'mine' | 'partner' | 'both'
+      wishSearch: '',
+      lastCheckedKey: '',
+    },
+    sync: {
+      revision: 0,
+      savingCount: 0,
+      mutationSeq: 0,
+      saveTimer: null,
+      dirtyOffline: false,
+      chain: Promise.resolve(),
+      pollTimer: null,
+      retryTimer: null,
+      retryBackoffMs: 4000,
+      lastTodayKey: '',
+      status: 'synced',
+    },
+    notif: {
+      timer: null,
+      knownActivityIds: new Set(),
+      initializedActivity: false,
+    },
+    modal: {
+      open: false,
+      onClose: null,
+    },
   };
 
-  const authGate = document.getElementById('authGate');
-  const authCard = document.getElementById('authCard');
-  const appShell = document.getElementById('appShell');
-  const viewContainer = document.getElementById('viewContainer');
-  const modalBackdrop = document.getElementById('modalBackdrop');
-  const modalTitle = document.getElementById('modalTitle');
-  const modalBody = document.getElementById('modalBody');
-  const toastStack = document.getElementById('toastStack');
-  const importFileInput = document.getElementById('importFileInput');
+  // ---- DOM Helpers ----
+  const $ = (id) => document.getElementById(id);
 
-  const ICON_CHECK =
-    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
-  const ICON_SUN =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
-  const ICON_MOON =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-  const ICON_X =
-    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
-
-  function esc(str) {
-    return String(str == null ? '' : str)
+  function esc(val) {
+    return String(val ?? '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -57,2366 +80,4415 @@
       .replace(/'/g, '&#39;');
   }
 
-  function tz() {
-    return (state.settings && state.settings.timezone) || S.DEFAULT_TZ;
+  function initial(name) {
+    const clean = String(name || '').trim();
+    return clean ? clean.charAt(0).toUpperCase() : '?';
   }
 
-  function todayKeyNow() {
-    return S.getDateKey(new Date(), tz());
+  function signedInUserId() {
+    return app.auth.user && app.auth.user.id === 'her' ? 'her' : 'me';
   }
 
-  function currentMember() {
-    return S.getMember(state, activeMember);
+  function currentUserId() {
+    return app.ui.activeMember === 'her' ? 'her' : 'me';
   }
 
-  function greetingForClock() {
-    const mins = S.getClockMinutes(new Date(), tz());
-    if (mins < 720) return 'Good morning';
-    if (mins < 1020) return 'Good afternoon';
-    return 'Good evening';
+  function otherUserId() {
+    return currentUserId() === 'me' ? 'her' : 'me';
   }
 
-  function formatFullDate(date = new Date()) {
-    return date.toLocaleDateString(undefined, {
-      timeZone: tz(),
-      weekday: 'long',
-      month: 'short',
-      day: 'numeric',
+  function setActiveMember(id) {
+    const next = id === 'her' ? 'her' : 'me';
+    if (app.ui.activeMember === next) return;
+    app.ui.activeMember = next;
+    app.ui.quickAssignTo = next;
+    renderChrome();
+    renderView();
+  }
+
+  function userTagHtml(id) {
+    const mId = id === 'her' ? 'her' : 'me';
+    const name = memberName(mId);
+    return `<span class="modal-user-tag is-${mId}"><span class="avatar-2xs ${mId === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(name))}</span><span>${esc(name)}</span></span>`;
+  }
+
+  function memberName(id) {
+    const m = store.getMember(app.state, id);
+    return (m && m.name) || (id === 'her' ? 'Partner' : 'Jatin');
+  }
+
+  function todayKey() {
+    const tz = (app.state.settings && app.state.settings.timezone) || store.DEFAULT_TZ;
+    return store.getDateKey(new Date(), tz);
+  }
+
+  function formatFullDayLabel(dateKey) {
+    const parts = String(dateKey || '').split('-').map(Number);
+    if (parts.length !== 3) return '';
+    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    return dt.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  }
+
+  function extractDomain(safeUrl) {
+    try {
+      const host = new URL(safeUrl).hostname;
+      return host.replace(/^www\./i, '');
+    } catch {
+      return safeUrl;
+    }
+  }
+
+  function categoryClass(cat) {
+    const c = String(cat || '').trim().toLowerCase();
+    if (c === 'tech') return 'cat-tech';
+    if (c === 'home') return 'cat-home';
+    if (c === 'fashion') return 'cat-fashion';
+    if (c === 'experience') return 'cat-experience';
+    if (c === 'gift') return 'cat-gift';
+    return '';
+  }
+
+  function markPop(key) {
+    app.ui.lastCheckedKey = key;
+    setTimeout(() => {
+      if (app.ui.lastCheckedKey === key) app.ui.lastCheckedKey = '';
+    }, 350);
+  }
+
+  // ---- SVG Icons ----
+  const ICONS = {
+    check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>`,
+    checkSm: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>`,
+    edit: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+    trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`,
+    swap: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3l4 4-4 4"/><path d="M20 7H4"/><path d="M8 21l-4-4 4-4"/><path d="M4 17h16"/></svg>`,
+    sun: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`,
+    sunXs: `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>`,
+    moon: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+    moonXs: `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+    clockXs: `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+    flame: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13.5 2c.2 2.8-1.4 4.8-2.9 6.5-1.4 1.6-2.6 3.1-2.6 5.5 0 2.5 1.9 4.5 4.5 4.5s4.5-2 4.5-4.7c0-2.6-1.6-4.5-2.7-6.1-.4-.6-.6-1.6-.8-5.7Z"/></svg>`,
+    ext: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>`,
+    globe: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
+    calendarXs: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`,
+    habitsEmpty: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
+    workEmpty: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>`,
+    wishEmpty: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`,
+    plus: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+    plusMuted: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+    chevronDown: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
+    chevronLeft: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`,
+    chevronRight: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>`,
+    closeXs: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+    archive: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>`,
+    restore: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
+    download: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+    shareIos: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`,
+    phone: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`,
+    bellXs: `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`,
+    repeatXs: `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
+    searchXs: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`,
+  };
+
+  // ---- Custom Studio Dropdown (.cselect) ----
+  const CSELECT_DOT_VALUES = new Set([
+    'low', 'medium', 'high',
+    'pending', 'in_progress', 'done',
+    'wanted', 'bought',
+    'morning', 'anytime', 'evening',
+    'me', 'her',
+  ]);
+
+  let openCSelect = null;
+
+  function removePopoverBackdrop() {
+    const existing = document.getElementById('cpopoverBackdrop');
+    if (existing) existing.remove();
+  }
+
+  function ensurePopoverBackdrop(onClose) {
+    removePopoverBackdrop();
+    const bd = document.createElement('div');
+    bd.id = 'cpopoverBackdrop';
+    bd.className = 'cpopover-backdrop';
+    bd.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onClose();
+    });
+    document.body.appendChild(bd);
+    return bd;
+  }
+
+  function closeCustomSelect(restoreFocus = false) {
+    if (!openCSelect) return;
+    const { menu, trigger } = openCSelect;
+    openCSelect = null;
+    removePopoverBackdrop();
+    if (menu && menu.parentNode) menu.remove();
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus();
+    }
+  }
+
+  function cselectDotHtml(val) {
+    return CSELECT_DOT_VALUES.has(val) ? `<span class="cselect-dot dot-${esc(val)}"></span>` : '';
+  }
+
+  function upgradeSelects(root) {
+    if (!root) return;
+    closeCustomSelect(false);
+    root.querySelectorAll('select:not([data-cselect-upgraded])').forEach((sel) => {
+      sel.dataset.cselectUpgraded = '1';
+      sel.classList.add('cselect-native');
+      sel.tabIndex = -1;
+      sel.setAttribute('aria-hidden', 'true');
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cselect';
+      sel.parentNode.insertBefore(wrap, sel);
+      wrap.appendChild(sel);
+
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'cselect-trigger';
+      trigger.disabled = sel.disabled;
+      trigger.setAttribute('aria-haspopup', 'listbox');
+      trigger.setAttribute('aria-expanded', 'false');
+      if (sel.getAttribute('aria-label')) {
+        trigger.setAttribute('aria-label', sel.getAttribute('aria-label'));
+      }
+      wrap.appendChild(trigger);
+
+      const syncTrigger = () => {
+        const opt = sel.options[sel.selectedIndex] || sel.options[0];
+        const val = opt ? opt.value : '';
+        const text = opt ? opt.textContent : '';
+        trigger.innerHTML = `<span class="cselect-value">${cselectDotHtml(val)}<span>${esc(text)}</span></span><span class="cselect-chevron">${ICONS.chevronDown}</span>`;
+        trigger.disabled = sel.disabled;
+      };
+      sel._syncCSelect = syncTrigger;
+      sel.addEventListener('change', syncTrigger);
+      syncTrigger();
+
+      const openMenu = () => {
+        if (sel.disabled) return;
+        const wasSame = openCSelect && openCSelect.sel === sel;
+        closeCustomSelect(false);
+        closeCustomDate(false);
+        if (wasSame) return;
+
+        const menu = document.createElement('div');
+        menu.className = 'cselect-menu';
+        menu.setAttribute('role', 'listbox');
+
+        let focusIdx = Math.max(0, sel.selectedIndex);
+        const optionBtns = [];
+
+        Array.from(sel.options).forEach((opt, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `cselect-option ${idx === sel.selectedIndex ? 'is-selected' : ''}`;
+          btn.setAttribute('role', 'option');
+          btn.setAttribute('aria-selected', idx === sel.selectedIndex ? 'true' : 'false');
+          btn.innerHTML = `<span class="cselect-option-label">${cselectDotHtml(opt.value)}<span>${esc(opt.textContent)}</span></span>${idx === sel.selectedIndex ? `<span class="cselect-check">${ICONS.checkSm}</span>` : ''}`;
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (sel.selectedIndex !== idx) {
+              sel.selectedIndex = idx;
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+            } else {
+              syncTrigger();
+            }
+            closeCustomSelect(true);
+          });
+          btn.addEventListener('mouseenter', () => {
+            focusIdx = idx;
+            optionBtns.forEach((b, i) => b.classList.toggle('is-focused', i === focusIdx));
+          });
+          optionBtns.push(btn);
+          menu.appendChild(btn);
+        });
+
+        const isNarrow = window.innerWidth <= 768;
+        if (isNarrow) {
+          menu.classList.add('is-mobile-sheet');
+          ensurePopoverBackdrop(() => closeCustomSelect(false));
+        }
+
+        document.body.appendChild(menu);
+
+        if (!isNarrow) {
+          const rect = trigger.getBoundingClientRect();
+          const menuWidth = Math.max(rect.width, 152);
+          menu.style.minWidth = `${Math.round(menuWidth)}px`;
+          const mRect = menu.getBoundingClientRect();
+          const spaceBelow = window.innerHeight - rect.bottom - 10;
+          const top = spaceBelow >= mRect.height || spaceBelow >= rect.top
+            ? rect.bottom + 6
+            : Math.max(10, rect.top - mRect.height - 6);
+          const left = Math.min(window.innerWidth - mRect.width - 10, Math.max(10, rect.left));
+          menu.style.top = `${Math.round(top)}px`;
+          menu.style.left = `${Math.round(left)}px`;
+        }
+
+        trigger.setAttribute('aria-expanded', 'true');
+        openCSelect = {
+          sel,
+          trigger,
+          menu,
+          move(delta) {
+            focusIdx = (focusIdx + delta + optionBtns.length) % optionBtns.length;
+            optionBtns.forEach((b, i) => b.classList.toggle('is-focused', i === focusIdx));
+            optionBtns[focusIdx].scrollIntoView({ block: 'nearest' });
+          },
+          selectFocused() {
+            if (optionBtns[focusIdx]) optionBtns[focusIdx].click();
+          },
+        };
+        if (optionBtns[focusIdx]) optionBtns[focusIdx].classList.add('is-focused');
+      };
+
+      trigger.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openMenu();
+      });
+
+      trigger.addEventListener('keydown', (ev) => {
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (!openCSelect || openCSelect.sel !== sel) openMenu();
+          else openCSelect.move(1);
+        } else if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (!openCSelect || openCSelect.sel !== sel) openMenu();
+          else openCSelect.move(-1);
+        } else if (ev.key === 'Enter' || ev.key === ' ') {
+          if (openCSelect && openCSelect.sel === sel) {
+            ev.preventDefault();
+            openCSelect.selectFocused();
+          } else {
+            ev.preventDefault();
+            openMenu();
+          }
+        }
+      });
     });
   }
 
-  function showToast(message) {
+  // ---- Custom Studio Date Picker (.cdate) ----
+  const MONTH_NAMES = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  let openCDate = null;
+
+  function closeCustomDate(restoreFocus = false) {
+    if (!openCDate) return;
+    const { popover, trigger } = openCDate;
+    openCDate = null;
+    removePopoverBackdrop();
+    if (popover && popover.parentNode) popover.remove();
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus();
+    }
+  }
+
+  function formatDateTriggerLabel(dateKey) {
+    if (!dateKey) return '';
+    const today = todayKey();
+    if (dateKey === today) return 'Today';
+    if (dateKey === store.shiftDateKey(today, 1)) return 'Tomorrow';
+    return store.formatShortDate(dateKey);
+  }
+
+  function formatYmd(y, mZero, d) {
+    return `${y}-${String(mZero + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  function upgradeDateInputs(root) {
+    if (!root) return;
+    closeCustomDate(false);
+    root.querySelectorAll('input[type="date"]:not([data-cdate-upgraded])').forEach((inp) => {
+      inp.dataset.cdateUpgraded = '1';
+      inp.classList.add('cselect-native');
+      inp.tabIndex = -1;
+      inp.setAttribute('aria-hidden', 'true');
+
+      const wrap = document.createElement('div');
+      wrap.className = 'cdate';
+      inp.parentNode.insertBefore(wrap, inp);
+      wrap.appendChild(inp);
+
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'cdate-trigger';
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.setAttribute('aria-expanded', 'false');
+      if (inp.getAttribute('aria-label')) {
+        trigger.setAttribute('aria-label', inp.getAttribute('aria-label'));
+      }
+      wrap.appendChild(trigger);
+
+      const syncTrigger = () => {
+        const val = inp.value;
+        const label = formatDateTriggerLabel(val);
+        trigger.classList.toggle('has-value', Boolean(val));
+        trigger.innerHTML = `
+          <span class="cdate-trigger-main">
+            <span class="cdate-trigger-icon">${ICONS.calendarXs}</span>
+            ${val ? `<span>${esc(label)}</span>` : `<span class="cdate-placeholder">Due date</span>`}
+          </span>
+          ${val ? `<span class="cdate-clear-x" data-cdate-clear="1" title="Clear date">${ICONS.closeXs}</span>` : ''}
+        `;
+      };
+      inp._syncCDate = syncTrigger;
+      inp.addEventListener('change', syncTrigger);
+      syncTrigger();
+
+      const setDateValue = (nextVal) => {
+        inp.value = nextVal || '';
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        closeCustomDate(true);
+      };
+
+      const openPopover = () => {
+        const wasSame = openCDate && openCDate.inp === inp;
+        closeCustomSelect(false);
+        closeCustomDate(false);
+        if (wasSame) return;
+
+        const today = todayKey();
+        const baseKey = inp.value || today;
+        const parts = baseKey.split('-').map(Number);
+        let viewYear = parts[0] || new Date().getFullYear();
+        let viewMonth = (parts[1] || 1) - 1;
+
+        const popover = document.createElement('div');
+        popover.className = 'cdate-popover';
+        popover.setAttribute('role', 'dialog');
+        popover.setAttribute('aria-label', 'Choose date');
+
+        const isNarrow = window.innerWidth <= 768;
+        if (isNarrow) {
+          popover.classList.add('is-mobile-center');
+          ensurePopoverBackdrop(() => closeCustomDate(false));
+        }
+
+        const positionPopover = () => {
+          if (isNarrow) return;
+          const rect = trigger.getBoundingClientRect();
+          const pRect = popover.getBoundingClientRect();
+          const spaceBelow = window.innerHeight - rect.bottom - 10;
+          const top = spaceBelow >= pRect.height || spaceBelow >= rect.top
+            ? rect.bottom + 6
+            : Math.max(10, rect.top - pRect.height - 6);
+          const preferredLeft = rect.right - pRect.width;
+          const left = Math.min(window.innerWidth - pRect.width - 10, Math.max(10, preferredLeft));
+          popover.style.top = `${Math.round(top)}px`;
+          popover.style.left = `${Math.round(left)}px`;
+        };
+
+        const renderCalendar = () => {
+          const tomorrow = store.shiftDateKey(today, 1);
+          const nextWeek = store.shiftDateKey(today, 7);
+          const selected = inp.value;
+
+          const firstDay = new Date(Date.UTC(viewYear, viewMonth, 1)).getUTCDay();
+          const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
+          const daysInPrev = new Date(Date.UTC(viewYear, viewMonth, 0)).getUTCDate();
+
+          const cells = [];
+          for (let i = firstDay - 1; i >= 0; i--) {
+            const d = daysInPrev - i;
+            const prevY = viewMonth === 0 ? viewYear - 1 : viewYear;
+            const prevM = viewMonth === 0 ? 11 : viewMonth - 1;
+            cells.push({ dk: formatYmd(prevY, prevM, d), day: d, outside: true });
+          }
+          for (let d = 1; d <= daysInMonth; d++) {
+            cells.push({ dk: formatYmd(viewYear, viewMonth, d), day: d, outside: false });
+          }
+          const trailing = (7 - (cells.length % 7)) % 7;
+          for (let d = 1; d <= trailing; d++) {
+            const nextY = viewMonth === 11 ? viewYear + 1 : viewYear;
+            const nextM = viewMonth === 11 ? 0 : viewMonth + 1;
+            cells.push({ dk: formatYmd(nextY, nextM, d), day: d, outside: true });
+          }
+
+          popover.innerHTML = `
+            <div class="cdate-shortcuts">
+              <button type="button" class="cdate-shortcut ${selected === today ? 'is-active' : ''}" data-pick="${today}">Today</button>
+              <button type="button" class="cdate-shortcut ${selected === tomorrow ? 'is-active' : ''}" data-pick="${tomorrow}">Tomorrow</button>
+              <button type="button" class="cdate-shortcut ${selected === nextWeek ? 'is-active' : ''}" data-pick="${nextWeek}">+1 week</button>
+            </div>
+            <div class="cdate-header">
+              <span class="cdate-month-label">${MONTH_NAMES[viewMonth]} ${viewYear}</span>
+              <div class="cdate-nav-group">
+                <button type="button" class="cdate-nav-btn" data-nav="-1" aria-label="Previous month">${ICONS.chevronLeft}</button>
+                <button type="button" class="cdate-nav-btn" data-nav="1" aria-label="Next month">${ICONS.chevronRight}</button>
+              </div>
+            </div>
+            <div class="cdate-weekdays">
+              <span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span>
+            </div>
+            <div class="cdate-days">
+              ${cells
+                .map(
+                  (c) => `
+                    <button
+                      type="button"
+                      class="cdate-day ${c.outside ? 'is-outside' : ''} ${c.dk === today ? 'is-today' : ''} ${c.dk === selected ? 'is-selected' : ''}"
+                      data-pick="${c.dk}"
+                    >${c.day}</button>
+                  `
+                )
+                .join('')}
+            </div>
+            <div class="cdate-footer">
+              <button type="button" class="cdate-foot-btn" data-clear="1">Clear</button>
+              <button type="button" class="cdate-foot-btn accent" data-pick="${today}">Today</button>
+            </div>
+          `;
+
+          popover.querySelectorAll('[data-pick]').forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              setDateValue(btn.dataset.pick);
+            });
+          });
+          popover.querySelectorAll('[data-clear]').forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              setDateValue('');
+            });
+          });
+          popover.querySelectorAll('[data-nav]').forEach((btn) => {
+            btn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              const delta = Number(btn.dataset.nav);
+              viewMonth += delta;
+              if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
+              else if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
+              renderCalendar();
+              positionPopover();
+            });
+          });
+        };
+
+        document.body.appendChild(popover);
+        renderCalendar();
+        positionPopover();
+
+        trigger.setAttribute('aria-expanded', 'true');
+        openCDate = { inp, trigger, popover };
+      };
+
+      trigger.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (ev.target.closest('[data-cdate-clear]')) {
+          setDateValue('');
+          return;
+        }
+        openPopover();
+      });
+    });
+  }
+
+  function hintIcon(timeHint) {
+    if (timeHint === 'morning') return ICONS.sunXs;
+    if (timeHint === 'evening') return ICONS.moonXs;
+    return ICONS.clockXs;
+  }
+
+  // ---- Toast Notifications ----
+  function showToast(message, options = {}) {
+    const stack = $('toastStack');
+    if (!stack) return;
     const el = document.createElement('div');
     el.className = 'toast';
-    el.textContent = message;
-    toastStack.appendChild(el);
-    setTimeout(() => {
-      el.style.opacity = '0';
-      el.style.transition = 'opacity 0.2s ease';
-      setTimeout(() => el.remove(), 220);
-    }, 2600);
+    const text = document.createElement('span');
+    text.textContent = message;
+    el.appendChild(text);
+
+    let timer;
+    if (typeof options.onUndo === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-undo';
+      btn.textContent = 'Undo';
+      btn.addEventListener('click', () => {
+        clearTimeout(timer);
+        el.remove();
+        options.onUndo();
+      });
+      el.appendChild(btn);
+    }
+
+    stack.appendChild(el);
+    timer = setTimeout(() => {
+      el.remove();
+    }, options.duration || (options.onUndo ? 5200 : 2800));
   }
 
-  function playChime() {
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      [523.25, 659.25].forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = freq;
-        gain.gain.setValueAtTime(0.06, ctx.currentTime + idx * 0.15);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.15 + 0.35);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + idx * 0.15);
-        osc.stop(ctx.currentTime + idx * 0.15 + 0.36);
-      });
-    } catch {
-      // Ignore audio errors
+  // ---- Theme ----
+  function applyTheme(theme) {
+    const next = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', next === 'light' ? '#eef1f6' : '#07080d');
+    const btn = $('themeToggleBtn');
+    if (btn) {
+      btn.innerHTML = next === 'light' ? ICONS.moon : ICONS.sun;
+      btn.title = next === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
     }
   }
 
-  function awardXp(amount, reason, memberId = activeMember) {
-    const delta = Number(amount) || 0;
-    if (!delta) return;
-    const member = S.getMember(state, memberId);
-    member.xp = Math.max(0, (Number(member.xp) || 0) + delta);
-    const log = S.ensureDayLog(state, todayKeyNow(), memberId);
-    log.xpEarnedToday = Math.max(0, (log.xpEarnedToday || 0) + delta);
-    if (delta > 0 && reason) showToast(reason);
+  function toggleTheme() {
+    const next = app.state.settings.theme === 'light' ? 'dark' : 'light';
+    app.state.settings.theme = next;
+    app.state.settings.updatedAt = new Date().toISOString();
+    applyTheme(next);
+    queueSave();
   }
 
-  function updateSyncBadge(mode, detail) {
-    const pill = document.getElementById('syncStatus');
-    const text = document.getElementById('syncText');
-    if (!pill || !text) return;
-    pill.classList.toggle('local', mode !== 'server');
-    text.textContent = detail || (mode === 'server' ? 'Synced' : 'Local');
+  // ---- PWA Install & Service Worker ----
+  function detectPwaEnvironment() {
+    const ua = navigator.userAgent || '';
+    const isStandalone =
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      window.navigator.standalone === true;
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || window.innerWidth <= 768;
+    app.pwa.isStandalone = isStandalone;
+    app.pwa.isIOS = isIOS;
+    app.pwa.isMobile = isMobile;
   }
 
-  async function flushSaveQueue() {
-    if (!serverAvailable || !authState.authenticated) return;
-    if (saveInFlight) {
-      saveQueued = true;
+  function isPwaBannerDismissed() {
+    try {
+      const ts = Number(localStorage.getItem(PWA_DISMISS_KEY) || 0);
+      if (!ts) return false;
+      // Re-allow reminder after 14 days if still not installed
+      return Date.now() - ts < 14 * 24 * 60 * 60 * 1000;
+    } catch {
+      return false;
+    }
+  }
+
+  function dismissPwaBanner() {
+    try {
+      localStorage.setItem(PWA_DISMISS_KEY, String(Date.now()));
+    } catch {
+      // ignore storage errors
+    }
+    renderPwaInstallBanner();
+  }
+
+  function openIosInstallModal() {
+    const html = `
+      <div class="form-stack">
+        <p style="margin:0; color:var(--text-2); font-size:13.5px; line-height:1.5;">
+          Install <strong>PersonalTrack</strong> on your iPhone or iPad home screen for full-screen access, instant launch, and app-like navigation:
+        </p>
+        <div class="ios-install-steps">
+          <div class="ios-step">
+            <span class="ios-step-num">1</span>
+            <div class="ios-step-body">
+              <div class="ios-step-title">Tap the Share button ${ICONS.shareIos}</div>
+              <div class="ios-step-sub">At the bottom of Safari (or top-right on iPad).</div>
+            </div>
+          </div>
+          <div class="ios-step">
+            <span class="ios-step-num">2</span>
+            <div class="ios-step-body">
+              <div class="ios-step-title">Select “Add to Home Screen”</div>
+              <div class="ios-step-sub">Scroll down the share sheet and tap <strong>Add to Home Screen</strong>.</div>
+            </div>
+          </div>
+          <div class="ios-step">
+            <span class="ios-step-num">3</span>
+            <div class="ios-step-body">
+              <div class="ios-step-title">Tap “Add”</div>
+              <div class="ios-step-sub">PersonalTrack will appear on your home screen like a native app.</div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-primary" id="iosGuideDoneBtn">Got it</button>
+        </div>
+      </div>
+    `;
+    openModal('Install on iPhone / iPad', html, {
+      autoFocus: false,
+      onMount: () => {
+        const done = $('iosGuideDoneBtn');
+        if (done) done.addEventListener('click', closeModal);
+      },
+    });
+  }
+
+  async function triggerPwaInstall() {
+    if (app.pwa.deferredPrompt) {
+      const promptEvent = app.pwa.deferredPrompt;
+      app.pwa.deferredPrompt = null;
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          showToast('Installing PersonalTrack…');
+        }
+      } catch {
+        // user cancelled or prompt unavailable
+      }
+      renderPwaInstallBanner();
       return;
     }
-    saveInFlight = true;
-    saveQueued = false;
-    updateSyncBadge('server', 'Saving');
+    if (app.pwa.isIOS) {
+      openIosInstallModal();
+      return;
+    }
+    showToast('Open browser menu → "Install app" or "Add to Home Screen"');
+  }
 
+  function renderPwaInstallBanner() {
+    const banner = $('pwaInstallBanner');
+    if (!banner) return;
+    const canNativeInstall = Boolean(app.pwa.deferredPrompt);
+    const canIosGuide = app.pwa.isIOS && !app.pwa.isStandalone;
+    if (app.pwa.isStandalone || !app.auth.authenticated || isPwaBannerDismissed() || (!canNativeInstall && !canIosGuide)) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+
+    const subtitle = canNativeInstall
+      ? 'Add to your phone for instant full-screen access.'
+      : 'Tap Share → Add to Home Screen for full-screen mode.';
+    const ctaLabel = canNativeInstall ? 'Install' : 'How to install';
+
+    banner.innerHTML = `
+      <div class="pwa-banner-inner">
+        <span class="pwa-banner-icon" aria-hidden="true">
+          <img src="/assets/icon-192.png" alt="" width="34" height="34" />
+        </span>
+        <div class="pwa-banner-text">
+          <div class="pwa-banner-title">Install PersonalTrack</div>
+          <div class="pwa-banner-sub">${esc(subtitle)}</div>
+        </div>
+        <div class="pwa-banner-actions">
+          <button type="button" class="btn-primary btn-sm" id="pwaBannerInstallBtn">${esc(ctaLabel)}</button>
+          <button type="button" class="icon-btn-quiet" id="pwaBannerCloseBtn" aria-label="Dismiss install banner">${ICONS.closeXs}</button>
+        </div>
+      </div>
+    `;
+    banner.classList.remove('hidden');
+
+    const installBtn = $('pwaBannerInstallBtn');
+    if (installBtn) installBtn.addEventListener('click', triggerPwaInstall);
+    const closeBtn = $('pwaBannerCloseBtn');
+    if (closeBtn) closeBtn.addEventListener('click', dismissPwaBanner);
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // Service worker registration optional in unsupported contexts
+    });
+  }
+
+  function saveOfflineStateCache(stateObj) {
     try {
-      const res = await fetch('/api/state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state),
-      });
-      if (res.status === 401) {
-        authState.authenticated = false;
-        renderAuthGate('Your session expired. Sign in again to continue.');
-        return;
-      }
-      if (!res.ok) {
-        updateSyncBadge('local', 'Save issue');
-        showToast('Could not sync to server — saved locally');
-        return;
-      }
-      const data = await res.json();
-      if (data.revision) lastKnownRevision = data.revision;
-      updateSyncBadge('server', 'Synced');
+      localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(stateObj));
     } catch {
-      updateSyncBadge('local', 'Offline');
-    } finally {
-      saveInFlight = false;
-      if (saveQueued) {
-        saveQueued = false;
-        flushSaveQueue();
+      // ignore quota/private-mode errors
+    }
+  }
+
+  function readOfflineStateCache() {
+    try {
+      const raw = localStorage.getItem(OFFLINE_CACHE_KEY);
+      if (!raw) return null;
+      return store.normalizeState(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+
+  function clearOfflineStateCache() {
+    try {
+      localStorage.removeItem(OFFLINE_CACHE_KEY);
+      localStorage.removeItem(OFFLINE_AUTH_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
+  function saveOfflineAuthCache() {
+    try {
+      localStorage.setItem(
+        OFFLINE_AUTH_KEY,
+        JSON.stringify({
+          configured: app.auth.configured,
+          user: app.auth.user,
+          accounts: app.auth.accounts,
+          mode: app.auth.mode,
+          revision: app.sync.revision,
+          dirtyOffline: app.sync.dirtyOffline,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  function readOfflineAuthCache() {
+    try {
+      const raw = localStorage.getItem(OFFLINE_AUTH_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- Notifications & Reminders Engine ----
+  function getNotifSettings() {
+    if (!app.state.settings) app.state.settings = store.createStarterState().settings;
+    if (!app.state.settings.notifications) {
+      app.state.settings.notifications = store.createDefaultNotificationSettings();
+    }
+    return app.state.settings.notifications;
+  }
+
+  function getNotificationPermission() {
+    if (typeof Notification === 'undefined') return 'unsupported';
+    return Notification.permission;
+  }
+
+  async function requestNotificationPermission() {
+    if (typeof Notification === 'undefined') {
+      showToast('Browser notifications are not supported on this device');
+      return 'unsupported';
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        showToast('Notifications enabled');
+      } else if (perm === 'denied') {
+        showToast('Notifications blocked in browser settings');
+      }
+      return perm;
+    } catch {
+      return Notification.permission;
+    }
+  }
+
+  function readFiredNotifMap() {
+    try {
+      const raw = localStorage.getItem(NOTIF_FIRED_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const today = todayKey();
+      const cleaned = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k.startsWith(today)) cleaned[k] = v;
+      }
+      return cleaned;
+    } catch {
+      return {};
+    }
+  }
+
+  function markNotifFired(key) {
+    try {
+      const map = readFiredNotifMap();
+      map[key] = Date.now();
+      localStorage.setItem(NOTIF_FIRED_KEY, JSON.stringify(map));
+    } catch {
+      // ignore
+    }
+  }
+
+  async function fireDeviceNotification(title, body, targetUrl = '/#habits', tag = '') {
+    if (getNotificationPermission() !== 'granted') return false;
+    const opts = {
+      body: String(body || ''),
+      icon: '/assets/icon-192.png',
+      badge: '/assets/icon-192.png',
+      tag: tag || `pt-${Date.now()}`,
+      data: { url: targetUrl },
+      renotify: false,
+    };
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(title, opts);
+          return true;
+        }
+      }
+      const n = new Notification(title, opts);
+      n.onclick = () => {
+        window.focus();
+        const hash = targetUrl.replace(/^\/?#?/, '');
+        if (VALID_VIEWS.includes(hash)) setView(hash);
+        n.close();
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function currentClockHHMM() {
+    const tz = (app.state.settings && app.state.settings.timezone) || store.DEFAULT_TZ;
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        hourCycle: 'h23',
+      }).formatToParts(new Date());
+      let h = parts.find((p) => p.type === 'hour').value;
+      const m = parts.find((p) => p.type === 'minute').value;
+      if (h === '24') h = '00';
+      return `${h}:${m}`;
+    } catch {
+      const d = new Date();
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+  }
+
+  function checkScheduledReminders() {
+    if (!app.auth.authenticated) return;
+    const today = todayKey();
+
+    // Midnight rollover detection: refresh UI automatically if date changed while tab stayed open
+    if (app.sync.lastTodayKey && app.sync.lastTodayKey !== today) {
+      app.sync.lastTodayKey = today;
+      renderChrome();
+      if (!app.modal.open) renderView();
+    } else if (!app.sync.lastTodayKey) {
+      app.sync.lastTodayKey = today;
+    }
+
+    const cfg = getNotifSettings();
+    if (!cfg.enabled || getNotificationPermission() !== 'granted') return;
+
+    const nowHHMM = currentClockHHMM();
+    const uid = signedInUserId();
+    const fired = readFiredNotifMap();
+    const member = store.getMember(app.state, uid);
+    const habits = Array.isArray(member.habits) ? member.habits : [];
+
+    // 1. Per-habit custom reminder times
+    if (cfg.habitReminders) {
+      for (const h of habits) {
+        if (!h.reminderTime || h.reminderTime > nowHHMM) continue;
+        if (store.isHabitDone(app.state, uid, h.id, today)) continue;
+        const key = `${today}:hab:${h.id}:${h.reminderTime}`;
+        if (fired[key]) continue;
+        // Fire within 15-minute window of scheduled minute so old reminders don't spam hours later
+        const [rh, rm] = h.reminderTime.split(':').map(Number);
+        const [nh, nm] = nowHHMM.split(':').map(Number);
+        const diffMin = (nh * 60 + nm) - (rh * 60 + rm);
+        if (diffMin >= 0 && diffMin <= 15) {
+          markNotifFired(key);
+          fireDeviceNotification(`Habit reminder: ${h.title}`, h.note || 'Tap to check it off for today.', '/#habits', key);
+        }
+      }
+
+      // 2. Morning & Evening digest reminders
+      const remaining = habits.filter((h) => !store.isHabitDone(app.state, uid, h.id, today));
+      for (const [slot, slotTime, label] of [
+        ['morning', cfg.morningTime, 'Morning check-in'],
+        ['evening', cfg.eveningTime, 'Evening habit check-in'],
+      ]) {
+        if (!slotTime || remaining.length === 0) continue;
+        const key = `${today}:digest:${slot}:${slotTime}`;
+        if (fired[key]) continue;
+        const [rh, rm] = slotTime.split(':').map(Number);
+        const [nh, nm] = nowHHMM.split(':').map(Number);
+        const diffMin = (nh * 60 + nm) - (rh * 60 + rm);
+        if (diffMin >= 0 && diffMin <= 15) {
+          markNotifFired(key);
+          const preview = remaining.slice(0, 3).map((h) => h.title).join(', ');
+          fireDeviceNotification(
+            `${label} (${remaining.length} left)`,
+            remaining.length > 3 ? `${preview} +${remaining.length - 3} more` : preview,
+            '/#habits',
+            key
+          );
+        }
+      }
+    }
+
+    // 3. Due today & overdue tasks morning reminder
+    if (cfg.dueTaskReminders && cfg.morningTime) {
+      const key = `${today}:due:${cfg.morningTime}`;
+      if (!fired[key]) {
+        const [rh, rm] = cfg.morningTime.split(':').map(Number);
+        const [nh, nm] = nowHHMM.split(':').map(Number);
+        const diffMin = (nh * 60 + nm) - (rh * 60 + rm);
+        if (diffMin >= 0 && diffMin <= 15) {
+          const dueItems = (app.state.workItems || []).filter(
+            (w) => w.status !== 'done' && w.assignedTo === uid && w.dueDate && w.dueDate <= today
+          );
+          if (dueItems.length > 0) {
+            markNotifFired(key);
+            const overdueCount = dueItems.filter((w) => w.dueDate < today).length;
+            const title = overdueCount > 0
+              ? `${overdueCount} overdue & ${dueItems.length - overdueCount} due today`
+              : `${dueItems.length} ${dueItems.length === 1 ? 'task' : 'tasks'} due today`;
+            fireDeviceNotification(title, dueItems.slice(0, 2).map((w) => w.title).join(' · '), '/#work', key);
+          }
+        }
       }
     }
   }
 
-  function persistState(immediate = false) {
-    state.meta.updatedAt = new Date().toISOString();
-    try {
-      localStorage.setItem(S.STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore quota errors
-    }
-    if (!serverAvailable) {
-      updateSyncBadge('local', 'Browser only');
+  function notifyIncomingPartnerActivity(state) {
+    const uid = signedInUserId();
+    const list = Array.isArray(state && state.activity) ? state.activity : [];
+    if (!app.notif.initializedActivity) {
+      for (const ev of list) app.notif.knownActivityIds.add(ev.id);
+      app.notif.initializedActivity = true;
       return;
     }
-    clearTimeout(saveDebounce);
-    if (immediate) {
-      flushSaveQueue();
+
+    const cfg = getNotifSettings();
+    const fresh = [];
+    for (const ev of list) {
+      if (!ev || app.notif.knownActivityIds.has(ev.id)) continue;
+      app.notif.knownActivityIds.add(ev.id);
+      if (ev.actorId !== uid && (ev.targetId === uid || ev.targetId === 'both') && !(ev.readBy && ev.readBy[uid])) {
+        fresh.push(ev);
+      }
+    }
+
+    if (fresh.length > 0 && cfg.enabled && cfg.partnerAlerts) {
+      const top = fresh[0];
+      const url = top.type.startsWith('wish') ? '/#wishlist' : '/#work';
+      showToast(`${top.title}: ${top.detail}`);
+      if (getNotificationPermission() === 'granted') {
+        fireDeviceNotification(top.title, top.detail, url, `act:${top.id}`);
+      }
+    }
+  }
+
+  function startReminderTicker() {
+    if (app.notif.timer) clearInterval(app.notif.timer);
+    app.notif.timer = setInterval(checkScheduledReminders, 30000);
+    checkScheduledReminders();
+  }
+
+  function stopReminderTicker() {
+    if (app.notif.timer) {
+      clearInterval(app.notif.timer);
+      app.notif.timer = null;
+    }
+  }
+
+  // ---- Sync & Persistence (Race-Free, Debounced, Conflict-Merging) ----
+  function updateSyncBadge(status) {
+    app.sync.status = status;
+    const chip = $('syncStatus');
+    const label = $('syncText');
+    if (!chip || !label) return;
+    chip.classList.remove('saving', 'offline');
+    if (status === 'saving') {
+      chip.classList.add('saving');
+      label.textContent = 'Saving…';
+    } else if (status === 'offline') {
+      chip.classList.add('offline');
+      label.textContent = app.sync.dirtyOffline ? 'Offline · Pending' : 'Offline';
     } else {
-      updateSyncBadge('server', 'Saving');
-      saveDebounce = setTimeout(flushSaveQueue, 220);
+      label.textContent = 'Synced';
     }
   }
 
-  async function pullLatestIfChanged() {
-    if (!serverAvailable || !authState.authenticated || saveInFlight || saveQueued || saveDebounce) return;
-    if (!modalBackdrop.classList.contains('hidden')) return;
-    const focused = document.activeElement;
-    if (focused && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA' || focused.tagName === 'SELECT')) return;
+  function scheduleOfflineRetry() {
+    if (app.sync.retryTimer) return;
+    const delay = app.sync.retryBackoffMs;
+    app.sync.retryBackoffMs = Math.min(60000, Math.round(app.sync.retryBackoffMs * 1.7));
+    app.sync.retryTimer = setTimeout(() => {
+      app.sync.retryTimer = null;
+      if (app.auth.authenticated && app.sync.dirtyOffline) {
+        flushSave();
+      }
+    }, delay);
+  }
+
+  function clearOfflineRetry() {
+    if (app.sync.retryTimer) {
+      clearTimeout(app.sync.retryTimer);
+      app.sync.retryTimer = null;
+    }
+    app.sync.retryBackoffMs = 4000;
+  }
+
+  function queueSave(immediate = false) {
+    app.sync.mutationSeq += 1;
+    app.sync.dirtyOffline = true;
+    app.state.meta.updatedAt = new Date().toISOString();
+    saveOfflineStateCache(app.state);
+    saveOfflineAuthCache();
+    updateSyncBadge('saving');
+
+    if (app.sync.saveTimer) {
+      clearTimeout(app.sync.saveTimer);
+      app.sync.saveTimer = null;
+    }
+    if (immediate) {
+      return flushSave();
+    }
+    app.sync.saveTimer = setTimeout(() => {
+      app.sync.saveTimer = null;
+      flushSave();
+    }, SAVE_DEBOUNCE_MS);
+    return app.sync.chain;
+  }
+
+  function flushSave(options = {}) {
+    if (app.sync.saveTimer) {
+      clearTimeout(app.sync.saveTimer);
+      app.sync.saveTimer = null;
+    }
+    if (!app.auth.authenticated) return app.sync.chain;
+
+    app.sync.savingCount += 1;
+    updateSyncBadge('saving');
+
+    app.sync.chain = app.sync.chain
+      .catch(() => {})
+      .then(async () => {
+        const sentSeq = app.sync.mutationSeq;
+        const baseRevision = app.sync.revision;
+        const snapshot = JSON.stringify({ state: app.state, baseRevision });
+
+        try {
+          const res = await fetch('/api/state', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Base-Revision': String(baseRevision),
+            },
+            body: snapshot,
+            keepalive: Boolean(options.keepalive),
+          });
+          if (res.status === 401) {
+            app.auth.authenticated = false;
+            showAuthGate();
+            return;
+          }
+          if (!res.ok) throw new Error(`Save failed (${res.status})`);
+          const data = await res.json();
+          clearOfflineRetry();
+
+          if (data && data.revision) {
+            app.sync.revision = data.revision;
+            app.state.meta.revision = data.revision;
+          }
+
+          if (data && data.state) {
+            if (app.sync.mutationSeq === sentSeq) {
+              app.state = store.normalizeState(data.state);
+              app.sync.dirtyOffline = false;
+            } else {
+              // User made more edits while PUT was in-flight: merge cleanly and re-flush
+              app.state = store.mergeStates(data.state, app.state);
+              app.state.meta.revision = app.sync.revision;
+            }
+            notifyIncomingPartnerActivity(app.state);
+            if (data.merged && !app.modal.open) {
+              renderChrome();
+              renderView();
+            }
+          } else if (app.sync.mutationSeq === sentSeq) {
+            app.sync.dirtyOffline = false;
+          }
+
+          saveOfflineStateCache(app.state);
+          saveOfflineAuthCache();
+          if (app.sync.dirtyOffline) {
+            setTimeout(() => flushSave(), 60);
+          } else if (app.sync.savingCount <= 1) {
+            updateSyncBadge('synced');
+            renderChrome();
+          }
+        } catch {
+          app.sync.dirtyOffline = true;
+          saveOfflineAuthCache();
+          updateSyncBadge('offline');
+          scheduleOfflineRetry();
+        } finally {
+          app.sync.savingCount = Math.max(0, app.sync.savingCount - 1);
+          if (app.sync.savingCount === 0 && app.sync.status === 'saving') {
+            updateSyncBadge(app.sync.dirtyOffline ? 'offline' : 'synced');
+          }
+        }
+      });
+
+    return app.sync.chain;
+  }
+
+  async function fetchRemoteState(options = {}) {
+    const startSeq = app.sync.mutationSeq;
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (res.status === 401) {
+      app.auth.authenticated = false;
+      showAuthGate();
+      return false;
+    }
+    if (!res.ok) throw new Error('Failed to load state');
+    const data = await res.json();
+    if (data.empty || !data.state) {
+      app.state = store.createStarterState();
+      if (Array.isArray(app.auth.accounts)) {
+        for (const acc of app.auth.accounts) {
+          if (acc.id === 'me' || acc.id === 'her') {
+            app.state.members[acc.id].name = acc.name;
+          }
+        }
+      }
+      await queueSave(true);
+    } else {
+      const remote = store.normalizeState(data.state);
+      const remoteRev = remote.meta.revision || 0;
+      if (app.sync.dirtyOffline || app.sync.mutationSeq !== startSeq) {
+        // Never drop local/offline edits made before or during fetch: 3-way merge and push!
+        app.state = store.mergeStates(remote, app.state);
+        app.sync.revision = remoteRev;
+        app.state.meta.revision = remoteRev;
+        saveOfflineStateCache(app.state);
+        queueSave(true);
+      } else {
+        app.state = remote;
+        app.sync.revision = remoteRev;
+        saveOfflineStateCache(app.state);
+      }
+      if (!options.silentActivity) {
+        notifyIncomingPartnerActivity(app.state);
+      }
+    }
+    saveOfflineAuthCache();
+    applyTheme(app.state.settings.theme);
+    return true;
+  }
+
+  async function pollRemoteVersion(manual = false) {
+    if (!app.auth.authenticated) return;
+    if (!manual && document.visibilityState !== 'visible') return;
+    if (app.sync.savingCount > 0) return;
+
+    // If local offline edits exist, push/merge them FIRST instead of overwriting with server state!
+    if (app.sync.dirtyOffline) {
+      await flushSave();
+      if (manual && !app.sync.dirtyOffline) showToast('Synced pending changes');
+      return;
+    }
+
+    if (!manual && app.modal.open) return;
 
     try {
       const res = await fetch('/api/state/version', { cache: 'no-store' });
       if (res.status === 401) {
-        authState.authenticated = false;
-        renderAuthGate();
+        app.auth.authenticated = false;
+        showAuthGate();
         return;
       }
       if (!res.ok) return;
-      const v = await res.json();
-      if (v.revision && v.revision > lastKnownRevision) {
-        const sRes = await fetch('/api/state', { cache: 'no-store' });
-        if (!sRes.ok) return;
-        const sData = await sRes.json();
-        if (!sData.empty && sData.state) {
-          state = AP.ensureAutopilotState(S.normalizeState(sData.state));
-          lastKnownRevision = (state.meta && state.meta.revision) || v.revision;
-          render();
-        }
-      }
-    } catch {
-      // Ignore transient network errors
-    }
-  }
-
-  async function loadWorkspaceAfterAuth() {
-    const res = await fetch('/api/state', { cache: 'no-store' });
-    if (res.ok) {
       const data = await res.json();
-      if (!data.empty && data.state) {
-        state = AP.ensureAutopilotState(S.normalizeState(data.state));
-      } else {
-        state = AP.ensureAutopilotState(S.createStarterState(todayKeyNow()));
-        persistState(true);
-      }
-      lastKnownRevision = (state.meta && state.meta.revision) || 1;
-    }
-
-    for (const acc of authState.accounts || []) {
-      if (acc.id === 'me' || acc.id === 'her') {
-        S.getMember(state, acc.id).name = acc.name;
-      }
-    }
-
-    if (authState.user && (authState.user.id === 'me' || authState.user.id === 'her')) {
-      activeMember = authState.user.id;
-    }
-
-    const apRes = await fetch('/api/autopilot/status', { cache: 'no-store' }).catch(() => null);
-    if (apRes && apRes.ok) autopilotStatus = await apRes.json();
-
-    const { changed } = AP.runDailyAutopilot(state, todayKeyNow());
-    if (changed) persistState(true);
-
-    authGate.classList.add('hidden');
-    appShell.classList.remove('hidden');
-    updateSyncBadge('server', 'Synced');
-    render();
-  }
-
-  // ---- AUTH GATE ----
-
-  function renderAuthGate(errorMsg = '') {
-    appShell.classList.add('hidden');
-    authGate.classList.remove('hidden');
-    applyTheme();
-
-    if (!authState.configured) {
-      authCard.innerHTML = `
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-          </span>
-          <span class="brand-text">PersonalTrack</span>
-        </div>
-        <div>
-          <h1 class="auth-heading">Create your two accounts</h1>
-          <p class="auth-sub">Set a username and password for each of you. Both of you can log in from any phone or laptop and edit each other’s schedule.</p>
-        </div>
-        ${errorMsg ? `<div class="auth-error">${esc(errorMsg)}</div>` : ''}
-        <form class="form-stack" id="authSetupForm">
-          <div style="font-size:12.5px; font-weight:700; color:var(--iris-bright);">Your account</div>
-          <div class="field-2">
-            <div class="field"><label>Your name</label><input class="input" name="meName" id="setupMeName" required value="Jatin" /></div>
-            <div class="field"><label>Username</label><input class="input" name="meUser" id="setupMeUser" required value="jatin" autocomplete="username" /></div>
-          </div>
-          <div class="field">
-            <label>Your password</label>
-            <div class="pw-wrap">
-              <input type="password" class="input" name="mePass" required minlength="4" placeholder="At least 4 characters" autocomplete="new-password" />
-              <button type="button" class="pw-toggle" data-action="toggle-pw">Show</button>
-            </div>
-          </div>
-
-          <hr class="auth-divider" />
-
-          <div style="font-size:12.5px; font-weight:700; color:var(--rose);">Partner’s account</div>
-          <div class="field-2">
-            <div class="field"><label>Her name</label><input class="input" name="herName" id="setupHerName" required placeholder="e.g. Bharti" /></div>
-            <div class="field"><label>Username</label><input class="input" name="herUser" id="setupHerUser" required placeholder="Auto-filled" /></div>
-          </div>
-          <div class="field">
-            <label>Her password</label>
-            <div class="pw-wrap">
-              <input type="password" class="input" name="herPass" required minlength="4" placeholder="At least 4 characters" autocomplete="new-password" />
-              <button type="button" class="pw-toggle" data-action="toggle-pw">Show</button>
-            </div>
-          </div>
-
-          <button type="submit" class="btn-primary" id="setupSubmitBtn" style="width:100%; padding:11px; margin-top:4px;">Create workspace and sign in</button>
-        </form>
-      `;
-      return;
-    }
-
-    const userHints = (authState.accounts || []).map((a) => `${a.name} (${a.username})`).join(' or ');
-    authCard.innerHTML = `
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        </span>
-        <span class="brand-text">PersonalTrack</span>
-      </div>
-      <div>
-        <h1 class="auth-heading">Sign in</h1>
-        <p class="auth-sub">Shared workspace for ${esc(userHints || 'both of you')}.</p>
-      </div>
-      ${errorMsg ? `<div class="auth-error">${esc(errorMsg)}</div>` : ''}
-      <form class="form-stack" id="authLoginForm">
-        <div class="field">
-          <label for="loginUser">Username</label>
-          <input id="loginUser" class="input" name="username" required autocomplete="username" placeholder="Enter your username" />
-        </div>
-        <div class="field">
-          <label for="loginPass">Password</label>
-          <div class="pw-wrap">
-            <input id="loginPass" type="password" class="input" name="password" required autocomplete="current-password" placeholder="Enter your password" />
-            <button type="button" class="pw-toggle" data-action="toggle-pw">Show</button>
-          </div>
-        </div>
-        <button type="submit" class="btn-primary" id="loginSubmitBtn" style="width:100%; padding:11px; margin-top:4px;">Sign in</button>
-      </form>
-    `;
-  }
-
-  async function initApp() {
-    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
-      try {
-        const res = await fetch('/api/auth/status', { cache: 'no-store' });
-        if (res.ok) {
-          serverAvailable = true;
-          authState = await res.json();
-          if (authState.configured && authState.authenticated) {
-            await loadWorkspaceAfterAuth();
-          } else {
-            renderAuthGate();
-          }
-          return;
+      if (data && Number(data.revision) > Number(app.sync.revision)) {
+        const ok = await fetchRemoteState();
+        if (ok) {
+          updateSyncBadge('synced');
+          renderChrome();
+          if (!app.modal.open) renderView();
+          if (manual) showToast('Updated from cloud');
         }
-      } catch {
-        serverAvailable = false;
+      } else {
+        if (app.sync.status === 'offline') updateSyncBadge('synced');
+        if (manual) showToast('Already up to date');
       }
-    }
-
-    let localRaw = null;
-    try {
-      const saved = localStorage.getItem(S.STORAGE_KEY);
-      if (saved) localRaw = JSON.parse(saved);
     } catch {
-      localRaw = null;
+      updateSyncBadge('offline');
+      if (manual) showToast('Offline — changes stay saved locally');
     }
-    state = AP.ensureAutopilotState(localRaw ? S.normalizeState(localRaw) : S.createStarterState(todayKeyNow()));
-    AP.runDailyAutopilot(state, todayKeyNow());
-    authGate.classList.add('hidden');
-    appShell.classList.remove('hidden');
-    updateSyncBadge('local', 'Browser only');
-    render();
   }
 
-  function applyTheme() {
-    const theme = state.settings && state.settings.theme === 'light' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', theme);
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#0A0B0E' : '#F5F6F8');
-    const btn = document.getElementById('themeToggleBtn');
-    if (btn) btn.innerHTML = theme === 'dark' ? ICON_SUN : ICON_MOON;
+  function startSyncPolling() {
+    if (app.sync.pollTimer) clearInterval(app.sync.pollTimer);
+    app.sync.pollTimer = setInterval(() => pollRemoteVersion(false), SYNC_INTERVAL_MS);
+    startReminderTicker();
   }
 
-  function updateChrome() {
-    const me = S.getMember(state, 'me');
-    const her = S.getMember(state, 'her');
-
-    const nameMe = document.getElementById('nameMe');
-    const nameHer = document.getElementById('nameHer');
-    const avatarMe = document.getElementById('avatarMe');
-    const avatarHer = document.getElementById('avatarHer');
-    if (nameMe) nameMe.textContent = me.name;
-    if (nameHer) nameHer.textContent = her.name;
-    if (avatarMe) avatarMe.textContent = (me.name || 'J').slice(0, 1).toUpperCase();
-    if (avatarHer) avatarHer.textContent = (her.name || 'P').slice(0, 1).toUpperCase();
-
-    document.getElementById('memberBtnMe').classList.toggle('active', activeMember === 'me');
-    document.getElementById('memberBtnHer').classList.toggle('active', activeMember === 'her');
-
-    const loggedId = authState.user ? authState.user.id : 'me';
-    const isOther = activeMember !== loggedId && (currentView === 'today' || currentView === 'autopilot');
-    const bar = document.getElementById('viewingOtherBar');
-    const barText = document.getElementById('viewingOtherText');
-    if (bar && barText) {
-      bar.classList.toggle('hidden', !isOther);
-      if (isOther) {
-        const target = S.getMember(state, activeMember);
-        barText.textContent = `Viewing ${target.name}’s space — any changes save directly to their schedule and habits.`;
-      }
+  function stopSyncPolling() {
+    if (app.sync.pollTimer) {
+      clearInterval(app.sync.pollTimer);
+      app.sync.pollTimer = null;
     }
-
-    const openWork =
-      (state.cashflowTasks || []).filter((t) => t.status !== 'paid').length +
-      (state.webFixes || []).filter((f) => f.status !== 'paid').length +
-      (state.webProjects || []).filter((p) => p.status === 'active').length;
-    const badgeWork = document.getElementById('badgeWork');
-    if (badgeWork) badgeWork.textContent = String(openWork);
-
-    const apDot = document.getElementById('badgeAutopilotDot');
-    if (apDot) apDot.classList.toggle('off', !(state.autopilot && state.autopilot.enabled));
-
-    document.querySelectorAll('#navList .nav-pill, #mobileNavList .tab-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.view === currentView);
-    });
+    clearOfflineRetry();
+    stopReminderTicker();
   }
 
-  function formatTimer(sec) {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
+  // ---- Modal Helpers ----
+  function openModal(title, html, options = {}) {
+    const backdrop = $('modalBackdrop');
+    const panel = $('modalPanel');
+    const titleEl = $('modalTitle');
+    const bodyEl = $('modalBody');
+    if (!backdrop || !panel || !titleEl || !bodyEl) return;
 
-  function startTimerInterval() {
-    clearInterval(timer.intervalId);
-    timer.running = true;
-    timer.intervalId = setInterval(() => {
-      if (timer.remainingSeconds <= 1) {
-        clearInterval(timer.intervalId);
-        timer.running = false;
-        timer.remainingSeconds = 0;
-        finishFocusSprint();
-        return;
-      }
-      timer.remainingSeconds -= 1;
-      const el = document.getElementById('timerClock');
-      if (el) el.textContent = formatTimer(timer.remainingSeconds);
-    }, 1000);
-  }
-
-  function finishFocusSprint() {
-    const minutes = Math.max(1, Math.round(timer.totalSeconds / 60));
-    const log = S.ensureDayLog(state, todayKeyNow(), activeMember);
-    log.focusMinutes = (log.focusMinutes || 0) + minutes;
-    state.focusSessions.unshift({
-      id: S.makeId('foc'),
-      date: todayKeyNow(),
-      memberId: activeMember,
-      minutes,
-      taskTitle: timer.taskTitle,
-      pillar: timer.pillar,
-    });
-    awardXp(Math.max(10, Math.round(minutes * 1.2)), `Logged ${minutes} min of focused work`, activeMember);
-    playChime();
-    timer.remainingSeconds = timer.totalSeconds;
-    persistState(true);
-    render();
-  }
-
-  // ---- SPACE 1: TODAY ----
-
-  function renderTodayView() {
-    const now = new Date();
-    const todayKey = todayKeyNow();
-    const member = currentMember();
-    const otherId = activeMember === 'me' ? 'her' : 'me';
-    const other = S.getMember(state, otherId);
-
-    const log = S.ensureDayLog(state, todayKey, activeMember);
-    const comp = S.getDayCompletion(state, todayKey, activeMember);
-    const streak = S.getCurrentStreak(state, todayKey, activeMember);
-    const guide = AP.getCurrentGuidance(state, now, activeMember);
-    const otherGuide = AP.getCurrentGuidance(state, now, otherId);
-    const activeHabits = (member.habits || []).filter((h) => h.active !== false);
-    const waterGoal = member.waterGoalGlasses || 8;
-    const workout = log.workout || { done: false, type: '', minutes: 30 };
-    const activePreset = Math.round(timer.totalSeconds / 60);
-
-    const days14 = [];
-    for (let i = 13; i >= 0; i--) days14.push(S.shiftDateKey(todayKey, -i));
-
-    return `
-      <div class="page-intro">
-        <div>
-          <h1 class="page-title">${esc(greetingForClock())}, ${esc(member.name)}</h1>
-          <p class="page-sub">${esc(formatFullDate(now))} — focus on what’s right in front of you.</p>
-        </div>
-        <div class="stat-strip">
-          <div class="stat-item">
-            <span class="stat-val" style="color:var(--mint);">${comp.score}%</span>
-            <span class="stat-lbl">Today</span>
-          </div>
-          <div class="stat-item">
-            <span class="stat-val">${streak}d</span>
-            <span class="stat-lbl">Streak</span>
-          </div>
-          <div class="stat-item">
-            <span class="stat-val">${comp.focusMinutes}m</span>
-            <span class="stat-lbl">Focused</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Live Focus Hero + Clickable Day Timeline -->
-      <section class="focus-hero">
-        <div class="focus-hero-top">
-          <div>
-            <div class="now-pill">
-              <span class="now-pulse"></span>
-              <span>Now (${esc(guide.block)})</span>
-            </div>
-            <h2 class="hero-headline">${esc(guide.headline)}</h2>
-            <p class="hero-desc">${esc(guide.sub)}</p>
-          </div>
-
-          <div class="timer-box" aria-label="Focus timer">
-            <span class="timer-digits" id="timerClock">${formatTimer(timer.remainingSeconds)}</span>
-            <div class="preset-row">
-              ${[5, 25, 45]
-                .map((m) => `<button class="preset-btn ${activePreset === m ? 'active' : ''}" data-action="timer-preset" data-mins="${m}">${m}m</button>`)
-                .join('')}
-            </div>
-            <button class="btn-primary btn-xs" data-action="timer-toggle">${timer.running ? 'Pause' : 'Start'}</button>
-            <button class="btn-secondary btn-xs" data-action="timer-finish-now" title="Finish and log minutes">Log</button>
-          </div>
-        </div>
-
-        <div class="timeline-strip">
-          ${(guide.schedule || [])
-            .map(
-              (b, idx) => `
-            <button class="tl-block ${idx === guide.slotIndex ? 'is-now' : ''}" data-action="edit-schedule-block" data-member="${activeMember}" data-id="${esc(b.id)}" title="Click to edit this block">
-              <span class="tl-time">${esc(b.time)}</span>
-              <span class="tl-title">${esc(b.title)}</span>
-            </button>
-          `
-            )
-            .join('')}
-        </div>
-
-        <div class="hero-actions">
-          <div class="btn-group">
-            <button class="btn-primary btn-xs" data-action="ignite-5m">5 min starter</button>
-            <button class="btn-secondary btn-xs" data-action="sweep-morning">Morning done</button>
-            <button class="btn-secondary btn-xs" data-action="sweep-night">Night done</button>
-          </div>
-          <button class="btn-ghost btn-xs" data-action="goto-view" data-view="together">Compare schedules</button>
-        </div>
-      </section>
-
-      <div class="grid-main">
-        <!-- Left Column: Top 3 + Habits -->
-        <div class="stack">
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2 class="panel-title">Today’s top 3</h2>
-                <p class="panel-sub">Auto-planned each morning. Tap to check off or edit inline.</p>
-              </div>
-              <span class="badge ${comp.top3Done === 3 ? 'badge-mint' : ''}">${comp.top3Done}/3</span>
-            </div>
-            <div class="list">
-              ${[
-                { key: 'health', label: 'Health', placeholder: 'Exercise and hair/self-care' },
-                { key: 'wealth', label: 'Cashflow', placeholder: 'Forms and loan work' },
-                { key: 'career', label: 'Focus', placeholder: 'Web fix, milestone or learning' },
-              ]
-                .map((item) => {
-                  const done = Boolean(log.top3[`${item.key}Done`]);
-                  const val = log.top3[item.key] || '';
-                  return `
-                    <div class="commit-row ${done ? 'is-done' : ''}">
-                      <button class="check-btn ${done ? 'checked' : ''}" data-action="toggle-top3" data-key="${item.key}" aria-label="Toggle ${item.label}">${ICON_CHECK}</button>
-                      <span class="commit-tag">${item.label}</span>
-                      <input class="commit-input" data-action="edit-top3" data-key="${item.key}" value="${esc(val)}" placeholder="${esc(item.placeholder)}" />
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2 class="panel-title">Daily habits</h2>
-                <p class="panel-sub">${comp.doneHabits} of ${comp.totalHabits} done today.</p>
-              </div>
-              <button class="btn-secondary btn-xs" data-action="open-modal" data-modal="habit">Add habit</button>
-            </div>
-            <div class="list">
-              ${activeHabits
-                .map((h) => {
-                  const done = Boolean(log.habitsDone[h.id]);
-                  const hStreak = S.getHabitStreak(state, h.id, todayKey, activeMember);
-                  return `
-                    <div class="row ${done ? 'is-done' : ''}">
-                      <button class="check-btn ${done ? 'checked' : ''}" data-action="toggle-habit" data-id="${esc(h.id)}" aria-label="Toggle ${esc(h.title)}">${ICON_CHECK}</button>
-                      <div class="row-body">
-                        <div class="row-title">${esc(h.title)}</div>
-                        ${h.note ? `<div class="row-sub">${esc(h.note)}</div>` : ''}
-                      </div>
-                      <div class="row-end">
-                        ${hStreak > 0 ? `<span class="badge badge-mint">${hStreak}d</span>` : ''}
-                        <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-habit" data-id="${esc(h.id)}" aria-label="Remove habit">${ICON_X}</button>
-                      </div>
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
-          </section>
-        </div>
-
-        <!-- Right Column: Partner Live Glance + Health Quick Log + Evening Close -->
-        <div class="stack">
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2 class="panel-title">${esc(other.name)} right now</h2>
-                <p class="panel-sub">${esc(otherGuide.block)}</p>
-              </div>
-              <button class="btn-secondary btn-xs" data-action="switch-member" data-member="${otherId}">Open ${esc(other.name)}</button>
-            </div>
-            <div class="row">
-              <div class="row-body">
-                <div class="row-title">${esc(otherGuide.headline)}</div>
-                <div class="row-sub">${esc(otherGuide.sub)}</div>
-              </div>
-            </div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2 class="panel-title">Health, exercise &amp; hair</h2>
-                <p class="panel-sub">Log movement, water, and sleep in seconds.</p>
-              </div>
-              ${workout.done ? '<span class="badge badge-mint">Workout done</span>' : ''}
-            </div>
-
-            <div class="field-2">
-              <input id="workoutTypeInput" class="input" value="${esc(workout.type || '')}" placeholder="Workout (walk, gym...)" />
-              <div style="display:flex; gap:6px;">
-                <input id="workoutMinInput" type="number" class="input" value="${workout.minutes || 30}" min="5" max="180" style="width:74px;" />
-                <button class="btn-mint btn-xs" style="flex:1;" data-action="log-workout">${workout.done ? 'Update' : 'Log'}</button>
-              </div>
-            </div>
-
-            <div>
-              <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-2); margin-bottom:6px;">
-                <span>Water</span>
-                <strong>${log.water || 0} / ${waterGoal} glasses</strong>
-              </div>
-              <div class="water-row">
-                ${Array.from({ length: waterGoal }, (_, i) => {
-                  const filled = i < (log.water || 0);
-                  return `<button class="water-btn ${filled ? 'filled' : ''}" data-action="set-water" data-count="${i + 1}">${i + 1}</button>`;
-                }).join('')}
-              </div>
-            </div>
-
-            <div style="display:flex; gap:8px; align-items:center;">
-              <input id="sleepInput" type="number" step="0.5" min="0" max="16" class="input" value="${log.sleepHours ?? ''}" placeholder="Sleep hours (goal ${member.sleepGoalHours || 7.5}h)" />
-              <button class="btn-secondary btn-xs" data-action="save-sleep" style="padding:9px 12px;">Save</button>
-            </div>
-
-            ${
-              activeMember === 'me'
-                ? `<div class="info-strip">
-                    <strong>Hair &amp; recovery:</strong> Sleep (${member.sleepGoalHours || 7.5}h+), protein, daily exercise, and steady scalp care are your daily levers. For ongoing shedding, book one dermatologist visit for a clear root-cause plan.
-                  </div>`
-                : ''
-            }
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <h2 class="panel-title">Evening wrap-up</h2>
-            </div>
-            <div class="form-stack">
-              <input class="input" data-action="edit-reflection" data-field="win" value="${esc(log.reflection.win)}" placeholder="One honest win from today" />
-              <input class="input" data-action="edit-reflection" data-field="tomorrowOne" value="${esc(log.reflection.tomorrowOne)}" placeholder="First priority tomorrow morning" />
-            </div>
-          </section>
-        </div>
-      </div>
-
-      <!-- Compact 14-day Consistency Strip -->
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <h2 class="panel-title">14-day consistency</h2>
-            <p class="panel-sub">Tap today’s highlighted box to check off a habit.</p>
-          </div>
-          <button class="btn-secondary btn-xs" data-action="open-modal" data-modal="healthCheck">Weekly check-in</button>
-        </div>
-        <div style="overflow-x:auto;">
-          <table class="heat-grid">
-            <thead>
-              <tr>
-                <th>Habit</th>
-                ${days14.map((d) => `<th>${d.slice(8)}</th>`).join('')}
-                <th>Run</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${activeHabits
-                .map((h) => {
-                  const run = S.getHabitStreak(state, h.id, todayKey, activeMember);
-                  return `
-                    <tr>
-                      <td>${esc(h.title)}</td>
-                      ${days14
-                        .map((d) => {
-                          const hit = Boolean(member.dailyLogs[d] && member.dailyLogs[d].habitsDone && member.dailyLogs[d].habitsDone[h.id]);
-                          const isT = d === todayKey;
-                          return `<td><div class="heat-dot ${hit ? 'hit' : ''} ${isT ? 'today' : ''}" ${isT ? `data-action="toggle-habit" data-id="${esc(h.id)}"` : ''} title="${d}"></div></td>`;
-                        })
-                        .join('')}
-                      <td>${run}d</td>
-                    </tr>
-                  `;
-                })
-                .join('')}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    `;
-  }
-
-  // ---- SPACE 2: WORK (Forms & Loans + Web Work + Monthly Wealth) ----
-
-  function renderWorkView() {
-    const cur = (state.settings && state.settings.currency) || '₹';
-    const wealth = S.getWealthSummary(state);
-    const allCash = state.cashflowTasks || [];
-    const filteredCash =
-      cashflowFilter === 'active'
-        ? allCash.filter((t) => t.status !== 'paid')
-        : cashflowFilter === 'paid'
-          ? allCash.filter((t) => t.status === 'paid')
-          : allCash;
-
-    const fixes = state.webFixes || [];
-    const projects = state.webProjects || [];
-    const nextCashBtn = { pending: 'Start', doing: 'Finish', done: 'Mark paid' };
-    const nextFixBtn = { todo: 'Start', doing: 'Finish', done: 'Mark paid' };
-
-    return `
-      <div class="page-intro">
-        <div>
-          <h1 class="page-title">Work &amp; income</h1>
-          <p class="page-sub">Forms, loan payments, one-day web fixes, and full website projects in one place.</p>
-        </div>
-        <div class="stat-strip">
-          <div class="stat-item">
-            <span class="stat-val" style="color:var(--mint);">${esc(S.formatMoney(wealth.totalEarned, cur))}</span>
-            <span class="stat-lbl">Collected (${wealth.goalPct}%)</span>
-          </div>
-          <div class="stat-item">
-            <span class="stat-val" style="color:var(--amber);">${esc(S.formatMoney(wealth.totalPipeline, cur))}</span>
-            <span class="stat-lbl">Pipeline</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Monthly Wealth Progress -->
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <h2 class="panel-title">Monthly goal: ${esc(S.formatMoney(wealth.totalEarned, cur))} of ${esc(S.formatMoney(wealth.goal, cur))}</h2>
-            <p class="panel-sub">Forms &amp; loans: ${esc(S.formatMoney(wealth.cashflowPaid, cur))} | Quick fixes: ${esc(S.formatMoney(wealth.fixesPaid, cur))} | Projects: ${esc(S.formatMoney(wealth.projectsPaid, cur))}</p>
-          </div>
-          <span class="badge badge-mint">${wealth.goalPct}%</span>
-        </div>
-        <div class="bar-track" style="height:8px;"><div class="bar-fill" style="width:${wealth.goalPct}%"></div></div>
-      </section>
-
-      <div class="grid-2">
-        <!-- Forms & Loan Payments -->
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2 class="panel-title">Forms &amp; loan payments</h2>
-              <p class="panel-sub">Pending: ${esc(S.formatMoney(wealth.cashflowPending, cur))}</p>
-            </div>
-            <button class="btn-primary btn-xs" data-action="open-modal" data-modal="cashflow">Add task</button>
-          </div>
-
-          <div class="seg-tabs">
-            ${[
-              { id: 'active', label: 'Active' },
-              { id: 'all', label: 'All' },
-              { id: 'paid', label: 'Paid' },
-            ]
-              .map((f) => `<button class="seg-btn ${cashflowFilter === f.id ? 'active' : ''}" data-action="filter-cashflow" data-filter="${f.id}">${f.label}</button>`)
-              .join('')}
-          </div>
-
-          <div class="list">
-            ${
-              filteredCash.length
-                ? filteredCash
-                    .map(
-                      (t) => `
-                    <div class="row ${t.status === 'paid' ? 'is-done' : ''}">
-                      <div class="row-body">
-                        <div class="row-title">
-                          <span>${esc(t.title)}</span>
-                          <span class="badge ${t.status === 'paid' ? 'badge-mint' : t.status === 'doing' ? 'badge-iris' : 'badge-amber'}">${esc(t.status)}</span>
-                        </div>
-                        <div class="row-sub">${esc(t.client || 'Client')}${t.dueDate ? ` — due ${esc(t.dueDate)}` : ''}</div>
-                      </div>
-                      <div class="row-end">
-                        <span class="money ${t.status === 'paid' ? 'money-mint' : 'money-amber'}">${esc(S.formatMoney(t.amount, cur))}</span>
-                        ${t.status !== 'paid' ? `<button class="btn-secondary btn-xs" data-action="advance-cashflow" data-id="${esc(t.id)}">${nextCashBtn[t.status]}</button>` : ''}
-                        <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-cashflow" data-id="${esc(t.id)}" aria-label="Delete">${ICON_X}</button>
-                      </div>
-                    </div>
-                  `
-                    )
-                    .join('')
-                : '<div class="empty-box">No tasks here. Add a form filing or set up recurring loan clients in Autopilot.</div>'
-            }
-          </div>
-        </section>
-
-        <!-- Web Work: Quick Fixes + Full Projects -->
-        <div class="stack">
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2 class="panel-title">One-day web fixes</h2>
-                <p class="panel-sub">Fast turnaround jobs.</p>
-              </div>
-              <button class="btn-primary btn-xs" data-action="open-modal" data-modal="webFix">Add fix</button>
-            </div>
-            <div class="list">
-              ${
-                fixes.length
-                  ? fixes
-                      .map(
-                        (f) => `
-                      <div class="row ${f.status === 'paid' ? 'is-done' : ''}">
-                        <div class="row-body">
-                          <div class="row-title">
-                            <span>${esc(f.title)}</span>
-                            <span class="badge ${f.status === 'paid' ? 'badge-mint' : 'badge-iris'}">${esc(f.status)}</span>
-                          </div>
-                          <div class="row-sub">${esc(f.client || 'Client')}${f.dueDate ? ` — due ${esc(f.dueDate)}` : ''}</div>
-                        </div>
-                        <div class="row-end">
-                          <span class="money">${esc(S.formatMoney(f.amount, cur))}</span>
-                          ${f.status !== 'paid' ? `<button class="btn-secondary btn-xs" data-action="advance-fix" data-id="${esc(f.id)}">${nextFixBtn[f.status]}</button>` : ''}
-                          <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-fix" data-id="${esc(f.id)}" aria-label="Delete">${ICON_X}</button>
-                        </div>
-                      </div>
-                    `
-                      )
-                      .join('')
-                  : '<div class="empty-box">No one-day fixes queued right now.</div>'
-              }
-            </div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2 class="panel-title">Full website projects</h2>
-                <p class="panel-sub">Break big builds into small checkable milestones.</p>
-              </div>
-              <button class="btn-primary btn-xs" data-action="open-modal" data-modal="webProject">New project</button>
-            </div>
-            <div class="list">
-              ${
-                projects.length
-                  ? projects
-                      .map((p) => {
-                        const ms = p.milestones || [];
-                        const done = ms.filter((m) => m.done).length;
-                        const pct = ms.length ? Math.round((done / ms.length) * 100) : 0;
-                        return `
-                          <div class="proj-box">
-                            <div class="panel-head">
-                              <div>
-                                <div style="font-weight:700; font-size:14px;">${esc(p.name)}</div>
-                                <div class="row-sub">${esc(p.client || 'Client')} — paid ${esc(S.formatMoney(p.paidAmount, cur))} / ${esc(S.formatMoney(p.budget, cur))}</div>
-                              </div>
-                              <div class="row-end">
-                                <button class="btn-secondary btn-xs" data-action="add-project-payment" data-id="${esc(p.id)}">+ Payment</button>
-                                <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-project" data-id="${esc(p.id)}" aria-label="Delete">${ICON_X}</button>
-                              </div>
-                            </div>
-                            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
-                            <div class="list">
-                              ${ms
-                                .map(
-                                  (m) => `
-                                <div class="ms-row ${m.done ? 'done' : ''}">
-                                  <button class="check-btn ${m.done ? 'checked' : ''}" data-action="toggle-milestone" data-pid="${esc(p.id)}" data-mid="${esc(m.id)}">${ICON_CHECK}</button>
-                                  <span>${esc(m.title)}</span>
-                                </div>
-                              `
-                                )
-                                .join('')}
-                            </div>
-                            <div class="inline-add-bar">
-                              <input class="input" data-ms-input="${esc(p.id)}" placeholder="Add milestone..." style="padding:7px 10px;" />
-                              <button class="btn-secondary btn-xs" data-action="add-milestone" data-pid="${esc(p.id)}">Add</button>
-                            </div>
-                          </div>
-                        `;
-                      })
-                      .join('')
-                  : '<div class="empty-box">No full projects yet.</div>'
-              }
-            </div>
-          </section>
-        </div>
-      </div>
-    `;
-  }
-
-  // ---- SPACE 3: TOGETHER (Side-by-Side Editable Schedules + Shared Work + Fun) ----
-
-  function renderTogetherView() {
-    const now = new Date();
-    const me = S.getMember(state, 'me');
-    const her = S.getMember(state, 'her');
-    const meGuide = AP.getCurrentGuidance(state, now, 'me');
-    const herGuide = AP.getCurrentGuidance(state, now, 'her');
-
-    const workItems = state.partnerWork || [];
-    const filteredWork = partnerOwnerFilter === 'all' ? workItems : workItems.filter((w) => w.owner === partnerOwnerFilter);
-    const funItems = state.partnerFun || [];
-    const ownerLabel = { me: me.name, her: her.name, both: 'Together' };
-    const nextWorkBtn = { todo: 'Start', doing: 'Done', done: 'Reopen' };
-
-    function renderSchedulePanel(member, guide) {
-      const otherId = member.id === 'me' ? 'her' : 'me';
-      const otherName = S.getMember(state, otherId).name;
-      const blocks = guide.schedule || [];
-      return `
-        <section class="panel">
-          <div class="panel-head">
-            <div style="display:flex; align-items:center; gap:9px;">
-              <span class="avatar avatar-${member.id}">${esc((member.name || 'U').slice(0, 1).toUpperCase())}</span>
-              <div>
-                <h2 class="panel-title">${esc(member.name)}’s schedule</h2>
-                <p class="panel-sub">Now: ${esc(guide.headline)}</p>
-              </div>
-            </div>
-            <button class="btn-secondary btn-xs" data-action="open-schedule-modal" data-member="${member.id}">+ Detailed</button>
-          </div>
-
-          <div class="list">
-            ${
-              blocks.length
-                ? blocks
-                    .map((b, idx) => {
-                      const isNow = idx === guide.slotIndex;
-                      return `
-                        <div class="sched-row ${isNow ? 'is-now' : ''}">
-                          <span class="sched-time">${esc(b.time)}</span>
-                          <div class="row-body">
-                            <div class="row-title">
-                              <span>${esc(b.title)}</span>
-                              ${isNow ? '<span class="badge badge-iris">Now</span>' : ''}
-                            </div>
-                            ${b.note ? `<div class="row-sub">${esc(b.note)}</div>` : ''}
-                          </div>
-                          <div class="row-end">
-                            <button class="btn-secondary btn-xs" data-action="edit-schedule-block" data-member="${member.id}" data-id="${esc(b.id)}">Edit</button>
-                            <button class="btn-ghost btn-xs" data-action="copy-schedule-block" data-from="${member.id}" data-to="${otherId}" data-id="${esc(b.id)}" title="Copy to ${esc(otherName)}">Copy</button>
-                            <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-schedule-block" data-member="${member.id}" data-id="${esc(b.id)}" aria-label="Delete">${ICON_X}</button>
-                          </div>
-                        </div>
-                      `;
-                    })
-                    .join('')
-                : '<div class="empty-box">No blocks yet. Add one below.</div>'
-            }
-          </div>
-
-          <!-- Instant Inline Add (No modal needed!) -->
-          <form class="inline-add-bar" data-inline-sched="${member.id}">
-            <input type="time" class="input" name="time" value="18:00" required style="width:108px; padding:7px 8px;" />
-            <input class="input" name="title" placeholder="Quick add to ${esc(member.name)}’s day..." required style="flex:1; padding:7px 10px;" />
-            <button type="submit" class="btn-primary btn-xs">Add</button>
-          </form>
-        </section>
-      `;
+    if (options.userTagId) {
+      titleEl.innerHTML = `<span>${esc(title)}</span>${userTagHtml(options.userTagId)}`;
+    } else {
+      titleEl.textContent = title;
     }
+    bodyEl.innerHTML = html;
+    panel.classList.toggle('wide', Boolean(options.wide));
+    backdrop.classList.remove('hidden');
+    app.modal.open = true;
+    app.modal.onClose = options.onClose || null;
 
-    return `
-      <div class="page-intro">
-        <div>
-          <h1 class="page-title">${esc(me.name)} &amp; ${esc(her.name)}</h1>
-          <p class="page-sub">See and edit each other’s schedules live, coordinate shared work, and protect fun time.</p>
-        </div>
-        <button class="btn-primary" data-action="open-schedule-modal" data-member="both">+ Add to both schedules</button>
-      </div>
-
-      <!-- Side-by-Side Editable Schedules -->
-      <div class="grid-2">
-        ${renderSchedulePanel(me, meGuide)}
-        ${renderSchedulePanel(her, herGuide)}
-      </div>
-
-      <!-- Shared Work + Fun Plans -->
-      <div class="grid-2">
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2 class="panel-title">Work together</h2>
-              <p class="panel-sub">Clear task ownership during work hours.</p>
-            </div>
-            <button class="btn-primary btn-xs" data-action="open-modal" data-modal="partnerWork">Add task</button>
-          </div>
-          <div class="seg-tabs">
-            ${[
-              { id: 'all', label: 'All' },
-              { id: 'me', label: me.name },
-              { id: 'her', label: her.name },
-              { id: 'both', label: 'Together' },
-            ]
-              .map((f) => `<button class="seg-btn ${partnerOwnerFilter === f.id ? 'active' : ''}" data-action="filter-partner" data-filter="${f.id}">${esc(f.label)}</button>`)
-              .join('')}
-          </div>
-          <div class="list">
-            ${
-              filteredWork.length
-                ? filteredWork
-                    .map(
-                      (w) => `
-                    <div class="row ${w.status === 'done' ? 'is-done' : ''}">
-                      <div class="row-body">
-                        <div class="row-title">
-                          <span>${esc(w.title)}</span>
-                          <span class="badge ${w.owner === 'her' ? 'badge-rose' : w.owner === 'me' ? 'badge-iris' : 'badge-mint'}">${esc(ownerLabel[w.owner] || w.owner)}</span>
-                        </div>
-                        <div class="row-sub">${w.dueDate ? `Due ${esc(w.dueDate)}` : 'Flexible'}${w.notes ? ` — ${esc(w.notes)}` : ''}</div>
-                      </div>
-                      <div class="row-end">
-                        <button class="btn-secondary btn-xs" data-action="cycle-partner-work" data-id="${esc(w.id)}">${nextWorkBtn[w.status]}</button>
-                        <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-partner-work" data-id="${esc(w.id)}" aria-label="Delete">${ICON_X}</button>
-                      </div>
-                    </div>
-                  `
-                    )
-                    .join('')
-                : '<div class="empty-box">No shared tasks in this filter.</div>'
-            }
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2 class="panel-title">Dates &amp; fun plans</h2>
-              <p class="panel-sub">Laptop closed, zero work talk.</p>
-            </div>
-            <button class="btn-mint btn-xs" data-action="open-modal" data-modal="partnerFun">Add plan</button>
-          </div>
-          <div class="list">
-            ${
-              funItems.length
-                ? funItems
-                    .map(
-                      (f) => `
-                    <div class="row ${f.done ? 'is-done' : ''}">
-                      <button class="check-btn ${f.done ? 'checked' : ''}" data-action="toggle-fun" data-id="${esc(f.id)}">${ICON_CHECK}</button>
-                      <div class="row-body">
-                        <div class="row-title">
-                          <span>${esc(f.title)}</span>
-                          <span class="badge badge-rose">${esc(f.when || 'Soon')}</span>
-                        </div>
-                        ${f.notes ? `<div class="row-sub">${esc(f.notes)}</div>` : ''}
-                      </div>
-                      <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-fun" data-id="${esc(f.id)}" aria-label="Delete">${ICON_X}</button>
-                    </div>
-                  `
-                    )
-                    .join('')
-                : '<div class="empty-box">Add a date night, walk, or weekend plan.</div>'
-            }
-          </div>
-        </section>
-      </div>
-    `;
-  }
-
-  // ---- SPACE 4: AUTOPILOT & SETTINGS ----
-
-  function renderAutopilotView() {
-    AP.ensureAutopilotState(state);
-    const ap = state.autopilot;
-    const member = currentMember();
-    const me = S.getMember(state, 'me');
-    const her = S.getMember(state, 'her');
-    const cur = (state.settings && state.settings.currency) || '₹';
-    const recRules = state.recurringCashflow || [];
-    const meAcc = (authState.accounts || []).find((a) => a.id === 'me') || { id: 'me', name: me.name, username: 'jatin' };
-    const herAcc = (authState.accounts || []).find((a) => a.id === 'her') || { id: 'her', name: her.name, username: 'partner' };
-
-    return `
-      <div class="page-intro">
-        <div>
-          <h1 class="page-title">Autopilot &amp; settings</h1>
-          <p class="page-sub">Set recurring clients, weekly exercise &amp; hair rotation, reminders, and logins once.</p>
-        </div>
-        <div class="btn-group">
-          <button class="btn-primary btn-xs" data-action="run-autopilot-now">Run Autopilot now</button>
-          ${serverAvailable ? '<button class="btn-secondary btn-xs" data-action="logout">Sign out</button>' : ''}
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2 class="panel-title">Automation switches</h2>
-              <p class="panel-sub">Last run: ${esc(ap.lastDailyRunDate || 'Pending')} | Backup: ${esc(ap.lastBackupDate || 'Pending')}</p>
-            </div>
-            <span class="badge ${ap.enabled ? 'badge-mint' : 'badge-rose'}">${ap.enabled ? 'Active' : 'Paused'}</span>
-          </div>
-          <div class="list">
-            ${[
-              { key: 'enabled', label: '24/7 Autopilot engine', sub: 'Runs automatically every 15 min in the cloud.' },
-              { key: 'autoSpawnRecurring', label: 'Auto-create monthly loans & forms', sub: 'Spawns regular clients ahead of due dates.' },
-              { key: 'autoFillTop3', label: 'Auto-plan Top 3 for both', sub: 'Fills morning commitments automatically.' },
-              { key: 'autoSummarizeYesterday', label: 'Auto-close yesterday’s log', sub: 'Saves a score summary if skipped.' },
-              { key: 'autoBackupDaily', label: 'Daily cloud/disk backup', sub: 'Rolling 14-day safety snapshots.' },
-            ]
-              .map(
-                (sw) => `
-              <label class="switch-item">
-                <div>
-                  <div style="font-weight:600; font-size:13px;">${esc(sw.label)}</div>
-                  <div class="row-sub">${esc(sw.sub)}</div>
-                </div>
-                <input type="checkbox" data-action="toggle-ap-flag" data-key="${sw.key}" ${ap[sw.key] ? 'checked' : ''} />
-              </label>
-            `
-              )
-              .join('')}
-          </div>
-          <div>
-            <button class="btn-secondary btn-xs" data-action="test-notify">Send test alert</button>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2 class="panel-title">Phone alerts &amp; reminder times</h2>
-              <p class="panel-sub">Install free ntfy app on both phones and subscribe to your private topic.</p>
-            </div>
-          </div>
-          <form class="form-stack" id="remindersForm">
-            <div class="list">
-              ${(ap.reminders || [])
-                .map(
-                  (r) => `
-                <div class="rem-row">
-                  <input type="checkbox" name="rem_en_${esc(r.id)}" ${r.enabled ? 'checked' : ''} />
-                  <input type="time" class="input" style="padding:5px 7px;" name="rem_time_${esc(r.id)}" value="${esc(r.time)}" />
-                  <span style="font-size:12.5px; font-weight:500;">${esc(r.title)}</span>
-                </div>
-              `
-                )
-                .join('')}
-            </div>
-            <div class="field">
-              <label>Free phone push (ntfy.sh topic)</label>
-              <input class="input" name="ntfyTopic" value="${esc(ap.ntfyTopic || '')}" placeholder="e.g. personaltrack-jatin-2026" />
-            </div>
-            <div class="field">
-              <label>Discord / Slack webhook URL (optional)</label>
-              <input class="input" name="webhookUrl" value="${esc(ap.webhookUrl || '')}" placeholder="https://discord.com/api/webhooks/..." />
-            </div>
-            <div><button type="submit" class="btn-primary btn-xs">Save alerts</button></div>
-          </form>
-        </section>
-      </div>
-
-      <!-- Recurring Loan & Form Auto-Spawner -->
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <h2 class="panel-title">Recurring loans &amp; forms</h2>
-            <p class="panel-sub">Add regular monthly EMI clients or weekly form batches once.</p>
-          </div>
-          <button class="btn-primary btn-xs" data-action="open-modal" data-modal="recurringCashflow">Add recurring client</button>
-        </div>
-        <div class="list">
-          ${
-            recRules.length
-              ? recRules
-                  .map((r) => {
-                    const sched =
-                      r.frequency === 'monthly'
-                        ? `Monthly on day ${r.dayOfMonth} (${r.leadDays || 0}d early)`
-                        : r.frequency === 'weekly'
-                          ? `Weekly on ${r.dayOfWeek}`
-                          : 'Daily';
-                    return `
-                      <div class="row ${r.active === false ? 'is-done' : ''}">
-                        <div class="row-body">
-                          <div class="row-title">
-                            <span>${esc(r.title)}</span>
-                            <span class="badge ${r.active !== false ? 'badge-mint' : ''}">${r.active !== false ? 'Auto' : 'Paused'}</span>
-                          </div>
-                          <div class="row-sub">${esc(r.client || 'Client')} — ${esc(sched)}</div>
-                        </div>
-                        <div class="row-end">
-                          <span class="money">${esc(S.formatMoney(r.amount, cur))}</span>
-                          <button class="btn-secondary btn-xs" data-action="toggle-recurring" data-id="${esc(r.id)}">${r.active !== false ? 'Pause' : 'Resume'}</button>
-                          <button class="btn-danger btn-xs icon-btn" style="width:26px;height:26px;" data-action="delete-recurring" data-id="${esc(r.id)}" aria-label="Delete">${ICON_X}</button>
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : '<div class="empty-box">No recurring rules yet.</div>'
-          }
-        </div>
-      </section>
-
-      <!-- Weekly Rotation + Workspace Goals -->
-      <div class="grid-2">
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2 class="panel-title">${esc(member.name)}’s weekly exercise &amp; care plan</h2>
-              <p class="panel-sub">Switch person in the top bar to edit the other person’s plan.</p>
-            </div>
-          </div>
-          <form class="form-stack" id="weeklyPlanForm">
-            ${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-              .map(
-                (day) => `
-              <div class="day-plan-row">
-                <strong style="font-size:12.5px; color:var(--text-2);">${day}</strong>
-                <input class="input" name="wk_${day}" value="${esc(member.weeklyWorkouts[day] || '')}" placeholder="Exercise" style="padding:7px 9px;" />
-                <input class="input" name="hr_${day}" value="${esc(member.weeklyCarePlan[day] || '')}" placeholder="Hair / self-care" style="padding:7px 9px;" />
-              </div>
-            `
-              )
-              .join('')}
-            <div><button type="submit" class="btn-mint btn-xs">Save weekly plan</button></div>
-          </form>
-        </section>
-
-        <div class="stack">
-          <section class="panel">
-            <div class="panel-head">
-              <h2 class="panel-title">Goals &amp; preferences</h2>
-            </div>
-            <form class="form-stack" id="settingsForm">
-              <div class="field-2">
-                <div class="field">
-                  <label>Currency</label>
-                  <select class="select" name="currency">
-                    ${['₹', '$', '€', '£'].map((c) => `<option value="${c}" ${cur === c ? 'selected' : ''}>${c}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="field">
-                  <label>Monthly income goal</label>
-                  <input type="number" class="input" name="monthlyGoal" value="${(state.settings && state.settings.monthlyGoal) || 60000}" />
-                </div>
-              </div>
-              <div class="field-2">
-                <div class="field">
-                  <label>${esc(member.name)}’s water goal</label>
-                  <input type="number" min="4" max="20" class="input" name="waterGoalGlasses" value="${member.waterGoalGlasses || 8}" />
-                </div>
-                <div class="field">
-                  <label>${esc(member.name)}’s sleep goal (hrs)</label>
-                  <input type="number" step="0.5" min="5" max="12" class="input" name="sleepGoalHours" value="${member.sleepGoalHours || 7.5}" />
-                </div>
-              </div>
-              <div><button type="submit" class="btn-primary btn-xs">Save goals</button></div>
-            </form>
-          </section>
-
-          ${
-            serverAvailable
-              ? `<section class="panel">
-                  <div class="panel-head">
-                    <div>
-                      <h2 class="panel-title">Accounts &amp; passwords</h2>
-                      <p class="panel-sub">Signed in as ${esc((authState.user && authState.user.name) || 'Member')}</p>
-                    </div>
-                  </div>
-                  <div class="stack">
-                    ${[meAcc, herAcc]
-                      .map(
-                        (acc) => `
-                      <form class="form-stack" data-account-form="${acc.id}" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
-                        <div class="field-2">
-                          <div class="field"><label>Name</label><input class="input" name="name" required value="${esc(acc.name)}" /></div>
-                          <div class="field"><label>Username</label><input class="input" name="username" required value="${esc(acc.username)}" /></div>
-                        </div>
-                        <div style="display:flex; gap:8px;">
-                          <input type="password" class="input" name="newPassword" minlength="4" placeholder="New password (optional)" style="flex:1;" />
-                          <button type="submit" class="btn-secondary btn-xs">Update</button>
-                        </div>
-                      </form>
-                    `
-                      )
-                      .join('')}
-                  </div>
-                </section>`
-              : ''
-          }
-
-          <section class="panel">
-            <div class="panel-head">
-              <h2 class="panel-title">Data &amp; reset</h2>
-            </div>
-            <div class="btn-group">
-              ${serverAvailable ? '<button class="btn-secondary btn-xs" data-action="server-backup">Save backup</button>' : ''}
-              <button class="btn-secondary btn-xs" data-action="export-json">Export JSON</button>
-              <button class="btn-secondary btn-xs" data-action="import-json">Import JSON</button>
-              <button class="btn-danger btn-xs" data-action="clear-demo">Clear sample tasks</button>
-            </div>
-          </section>
-        </div>
-      </div>
-    `;
-  }
-
-  function render() {
-    applyTheme();
-    updateChrome();
-
-    if (currentView === 'today') viewContainer.innerHTML = renderTodayView();
-    else if (currentView === 'work') viewContainer.innerHTML = renderWorkView();
-    else if (currentView === 'together') viewContainer.innerHTML = renderTogetherView();
-    else if (currentView === 'autopilot') viewContainer.innerHTML = renderAutopilotView();
-  }
-
-  // ---- MODALS ----
-
-  function openScheduleModal(targetMember, existingBlock = null) {
-    const meName = S.getMember(state, 'me').name;
-    const herName = S.getMember(state, 'her').name;
-    const isEdit = Boolean(existingBlock);
-
-    modalTitle.textContent = isEdit ? 'Edit schedule block' : 'Add schedule block';
-    modalBody.innerHTML = `
-      <form class="form-stack" data-form="scheduleBlock" data-edit-id="${esc(existingBlock ? existingBlock.id : '')}">
-        <div class="field">
-          <label>Who is this for?</label>
-          <select class="select" name="targetMember" ${isEdit ? 'disabled' : ''}>
-            <option value="me" ${targetMember === 'me' ? 'selected' : ''}>${esc(meName)}</option>
-            <option value="her" ${targetMember === 'her' ? 'selected' : ''}>${esc(herName)}</option>
-            ${!isEdit ? `<option value="both" ${targetMember === 'both' ? 'selected' : ''}>Both of us</option>` : ''}
-          </select>
-          ${isEdit ? `<input type="hidden" name="targetMember" value="${esc(targetMember)}" />` : ''}
-        </div>
-        <div class="field-2">
-          <div class="field"><label>Start time</label><input type="time" class="input" name="time" required value="${esc(existingBlock ? existingBlock.time : '10:00')}" /></div>
-          <div class="field"><label>End time</label><input type="time" class="input" name="endTime" value="${esc(existingBlock ? existingBlock.endTime || '' : '11:00')}" /></div>
-        </div>
-        <div class="field"><label>Activity</label><input class="input" name="title" required value="${esc(existingBlock ? existingBlock.title : '')}" placeholder="e.g. Evening walk together" /></div>
-        <div class="field">
-          <label>Category</label>
-          <select class="select" name="area">
-            ${[
-              { id: 'health', label: 'Health & exercise' },
-              { id: 'hair', label: 'Hair & self-care' },
-              { id: 'wealth', label: 'Forms & loans' },
-              { id: 'career', label: 'Web work & learning' },
-              { id: 'life', label: 'Partner & fun' },
-            ]
-              .map((a) => `<option value="${a.id}" ${existingBlock && existingBlock.area === a.id ? 'selected' : ''}>${a.label}</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="field"><label>Note</label><input class="input" name="note" value="${esc(existingBlock ? existingBlock.note || '' : '')}" placeholder="Optional short reminder" /></div>
-        <div style="display:flex; gap:8px;">
-          <button type="submit" class="btn-primary" style="flex:1;">${isEdit ? 'Save block' : 'Add block'}</button>
-          ${isEdit ? `<button type="button" class="btn-danger" data-action="delete-schedule-modal" data-member="${esc(targetMember)}" data-id="${esc(existingBlock.id)}">Delete</button>` : ''}
-        </div>
-      </form>
-    `;
-    modalBackdrop.classList.remove('hidden');
-  }
-
-  function openModal(type) {
-    const todayKey = todayKeyNow();
-    const cur = (state.settings && state.settings.currency) || '₹';
-    const meName = S.getMember(state, 'me').name;
-    const herName = S.getMember(state, 'her').name;
-    let title = 'Create new';
-    let html = '';
-
-    if (type === 'quickAdd') {
-      title = 'Quick add';
-      html = `
-        <div class="field-2">
-          <button class="btn-secondary" data-action="open-schedule-modal" data-member="both">Schedule block (Both)</button>
-          <button class="btn-secondary" data-action="open-modal" data-modal="cashflow">Form / loan task</button>
-          <button class="btn-secondary" data-action="open-modal" data-modal="webFix">One-day web fix</button>
-          <button class="btn-secondary" data-action="open-modal" data-modal="webProject">Full web project</button>
-          <button class="btn-secondary" data-action="open-modal" data-modal="habit">Daily habit</button>
-          <button class="btn-secondary" data-action="open-modal" data-modal="partnerWork">Shared work task</button>
-          <button class="btn-secondary" data-action="open-modal" data-modal="partnerFun">Date / fun plan</button>
-          <button class="btn-secondary" data-action="open-modal" data-modal="recurringCashflow">Recurring client</button>
-        </div>
-      `;
-    } else if (type === 'habit') {
-      title = `Add habit for ${currentMember().name}`;
-      html = `
-        <form class="form-stack" data-form="habit">
-          <div class="field"><label>Habit</label><input class="input" name="title" required placeholder="Scalp massage & routine" /></div>
-          <div class="field-2">
-            <div class="field"><label>Area</label>
-              <select class="select" name="pillar">
-                <option value="health">Health</option>
-                <option value="hair">Hair &amp; care</option>
-                <option value="wealth">Cashflow</option>
-                <option value="career">Web work</option>
-                <option value="life">Partner &amp; life</option>
-              </select>
-            </div>
-            <div class="field"><label>Time of day</label>
-              <select class="select" name="timeOfDay">
-                <option value="morning">Morning</option>
-                <option value="day">Daytime</option>
-                <option value="night">Night</option>
-              </select>
-            </div>
-          </div>
-          <div class="field"><label>Note</label><input class="input" name="note" placeholder="Keep it simple enough to do every day" /></div>
-          <button type="submit" class="btn-primary">Add habit</button>
-        </form>
-      `;
-    } else if (type === 'cashflow') {
-      title = 'Add form or loan task';
-      html = `
-        <form class="form-stack" data-form="cashflow">
-          <div class="field"><label>Task</label><input class="input" name="title" required placeholder="Bike loan EMI or form filing" /></div>
-          <div class="field-2">
-            <div class="field"><label>Client</label><input class="input" name="client" placeholder="Client name" /></div>
-            <div class="field"><label>Type</label>
-              <select class="select" name="category">
-                <option value="form">Form filing</option>
-                <option value="loan">Loan payment</option>
-                <option value="admin">Other</option>
-              </select>
-            </div>
-          </div>
-          <div class="field-2">
-            <div class="field"><label>Fee (${esc(cur)})</label><input type="number" class="input" name="amount" value="500" min="0" /></div>
-            <div class="field"><label>Due date</label><input type="date" class="input" name="dueDate" value="${todayKey}" /></div>
-          </div>
-          <div class="field"><label>Notes</label><textarea class="textarea" name="notes" placeholder="Docs or receipt details"></textarea></div>
-          <button type="submit" class="btn-primary">Add task</button>
-        </form>
-      `;
-    } else if (type === 'recurringCashflow') {
-      title = 'Add recurring client';
-      html = `
-        <form class="form-stack" data-form="recurringCashflow">
-          <div class="field"><label>Task name</label><input class="input" name="title" required placeholder="Monthly car loan EMI" /></div>
-          <div class="field-2">
-            <div class="field"><label>Client</label><input class="input" name="client" required placeholder="Client name" /></div>
-            <div class="field"><label>Type</label>
-              <select class="select" name="category">
-                <option value="loan">Loan payment</option>
-                <option value="form">Form filing</option>
-                <option value="admin">Other</option>
-              </select>
-            </div>
-          </div>
-          <div class="field-2">
-            <div class="field"><label>Fee (${esc(cur)})</label><input type="number" class="input" name="amount" value="1500" min="0" /></div>
-            <div class="field"><label>Repeats</label>
-              <select class="select" name="frequency">
-                <option value="monthly">Monthly</option>
-                <option value="weekly">Weekly</option>
-                <option value="daily">Daily</option>
-              </select>
-            </div>
-          </div>
-          <div class="field-2">
-            <div class="field"><label>Day of month (1-28)</label><input type="number" min="1" max="28" class="input" name="dayOfMonth" value="5" /></div>
-            <div class="field"><label>Weekday (if weekly)</label>
-              <select class="select" name="dayOfWeek">
-                ${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<option value="${d}">${d}</option>`).join('')}
-              </select>
-            </div>
-          </div>
-          <div class="field"><label>Create how many days early</label><input type="number" min="0" max="7" class="input" name="leadDays" value="2" /></div>
-          <button type="submit" class="btn-primary">Save recurring client</button>
-        </form>
-      `;
-    } else if (type === 'webFix') {
-      title = 'Add one-day web fix';
-      html = `
-        <form class="form-stack" data-form="webFix">
-          <div class="field"><label>Fix description</label><input class="input" name="title" required placeholder="Fix mobile header & contact form" /></div>
-          <div class="field-2">
-            <div class="field"><label>Client</label><input class="input" name="client" placeholder="Client name" /></div>
-            <div class="field"><label>Fee (${esc(cur)})</label><input type="number" class="input" name="amount" value="2000" min="0" /></div>
-          </div>
-          <div class="field"><label>Due date</label><input type="date" class="input" name="dueDate" value="${todayKey}" /></div>
-          <button type="submit" class="btn-primary">Add fix</button>
-        </form>
-      `;
-    } else if (type === 'webProject') {
-      title = 'New website project';
-      html = `
-        <form class="form-stack" data-form="webProject">
-          <div class="field"><label>Project name</label><input class="input" name="name" required placeholder="Clinic booking website" /></div>
-          <div class="field-2">
-            <div class="field"><label>Client</label><input class="input" name="client" placeholder="Client name" /></div>
-            <div class="field"><label>Target date</label><input type="date" class="input" name="deadline" value="${S.shiftDateKey(todayKey, 14)}" /></div>
-          </div>
-          <div class="field-2">
-            <div class="field"><label>Budget (${esc(cur)})</label><input type="number" class="input" name="budget" value="20000" min="0" /></div>
-            <div class="field"><label>Advance paid (${esc(cur)})</label><input type="number" class="input" name="paidAmount" value="0" min="0" /></div>
-          </div>
-          <div class="field"><label>Milestones (one per line)</label>
-            <textarea class="textarea" name="milestones">Finalize layout &amp; colors&#10;Build core pages&#10;Mobile QA &amp; speed check&#10;Deploy live &amp; collect final payment</textarea>
-          </div>
-          <button type="submit" class="btn-primary">Create project</button>
-        </form>
-      `;
-    } else if (type === 'partnerWork') {
-      title = 'Add shared work task';
-      html = `
-        <form class="form-stack" data-form="partnerWork">
-          <div class="field"><label>Task</label><input class="input" name="title" required placeholder="Organize client documents" /></div>
-          <div class="field-2">
-            <div class="field"><label>Owner</label>
-              <select class="select" name="owner">
-                <option value="her">${esc(herName)}</option>
-                <option value="both">Together</option>
-                <option value="me">${esc(meName)}</option>
-              </select>
-            </div>
-            <div class="field"><label>Due date</label><input type="date" class="input" name="dueDate" value="${todayKey}" /></div>
-          </div>
-          <div class="field"><label>Notes</label><input class="input" name="notes" placeholder="Clear definition of done" /></div>
-          <button type="submit" class="btn-primary">Add task</button>
-        </form>
-      `;
-    } else if (type === 'partnerFun') {
-      title = 'Add date or fun plan';
-      html = `
-        <form class="form-stack" data-form="partnerFun">
-          <div class="field"><label>Plan</label><input class="input" name="title" required placeholder="Coffee walk with phones silent" /></div>
-          <div class="field-2">
-            <div class="field"><label>When</label><input class="input" name="when" placeholder="Saturday evening" /></div>
-            <div class="field"><label>Note</label><input class="input" name="notes" placeholder="No work talk" /></div>
-          </div>
-          <button type="submit" class="btn-mint">Add plan</button>
-        </form>
-      `;
-    } else if (type === 'healthCheck') {
-      title = `Weekly check-in for ${currentMember().name}`;
-      html = `
-        <form class="form-stack" data-form="healthCheck">
-          <div class="field-2">
-            <div class="field"><label>Energy (1-5)</label><input type="number" min="1" max="5" class="input" name="energy" value="4" /></div>
-            <div class="field"><label>Stress (1-5)</label><input type="number" min="1" max="5" class="input" name="stress" value="3" /></div>
-          </div>
-          <div class="field"><label>Avg sleep hours</label><input type="number" step="0.5" min="3" max="12" class="input" name="sleepAvg" value="7" /></div>
-          <div class="field"><label>Hair / health notes</label><textarea class="textarea" name="hairNote" required placeholder="Routine consistency, energy, dermatologist notes"></textarea></div>
-          <button type="submit" class="btn-mint">Save check-in</button>
-        </form>
-      `;
+    if (typeof options.onMount === 'function') {
+      options.onMount(bodyEl);
     }
+    upgradeSelects(bodyEl);
+    upgradeDateInputs(bodyEl);
 
-    modalTitle.textContent = title;
-    modalBody.innerHTML = html;
-    modalBackdrop.classList.remove('hidden');
+    const firstInput = bodyEl.querySelector('input:not([type="hidden"]):not(.cselect-native), textarea, .cselect-trigger');
+    if (firstInput && options.autoFocus !== false) {
+      setTimeout(() => firstInput.focus(), 40);
+    }
   }
 
   function closeModal() {
-    modalBackdrop.classList.add('hidden');
+    closeCustomSelect(false);
+    closeCustomDate(false);
+    const backdrop = $('modalBackdrop');
+    if (backdrop) backdrop.classList.add('hidden');
+    app.modal.open = false;
+    const cb = app.modal.onClose;
+    app.modal.onClose = null;
+    if (typeof cb === 'function') cb();
   }
 
-  function runRoutineSweep(target) {
-    const todayKey = todayKeyNow();
-    const member = currentMember();
-    const log = S.ensureDayLog(state, todayKey, activeMember);
-    let count = 0;
-    let xp = 0;
-    for (const h of member.habits || []) {
-      if (h.active !== false && h.timeOfDay === target && !log.habitsDone[h.id]) {
-        log.habitsDone[h.id] = true;
-        count += 1;
-        xp += h.xp || 15;
-      }
-    }
-    if (target === 'morning' && !log.workout) {
-      const dayName = AP.getWeekdayName(todayKey);
-      log.workout = { done: true, type: member.weeklyWorkouts[dayName] || 'Morning exercise', minutes: 30 };
-    }
-    if (count > 0) awardXp(xp, target === 'morning' ? 'Morning block completed' : 'Night block completed', activeMember);
-    else showToast(target === 'morning' ? 'Morning habits already done' : 'Night habits already done');
-    persistState(true);
-    render();
+  // ---- Auth Gate ----
+  function showAppShell() {
+    $('authGate').classList.add('hidden');
+    $('appShell').classList.remove('hidden');
   }
 
-  // ---- NAVIGATION & GLOBAL EVENTS ----
+  function showAuthGate(errorMsg = '') {
+    stopSyncPolling();
+    closeModal();
+    $('appShell').classList.add('hidden');
+    $('authGate').classList.remove('hidden');
 
-  function handleNavClick(e) {
-    const btn = e.target.closest('[data-view]');
-    if (!btn) return;
-    currentView = btn.dataset.view;
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    render();
-  }
+    const card = $('authCard');
+    if (!app.auth.configured) {
+      card.className = 'auth-shell setup-wide';
+      card.innerHTML = `
+        <div class="auth-brand">
+          <span class="brand-mark">${ICONS.check}</span>
+          <span class="brand-text">PersonalTrack</span>
+        </div>
+        <h1 class="auth-title">Set up your shared space</h1>
+        <p class="auth-sub">Create both accounts once. Everything stays synced between you two across Habits, Work, and Wishlist.</p>
+        ${errorMsg ? `<div class="auth-error">${esc(errorMsg)}</div>` : ''}
+        <form id="setupForm" class="form-stack">
+          <div class="setup-grid">
+            <div class="setup-card">
+              <div class="setup-card-head"><span class="avatar-xs avatar-me">1</span> Person 1</div>
+              <div class="field">
+                <label for="meName">Display name</label>
+                <input id="meName" type="text" required placeholder="Jatin" value="Jatin" />
+              </div>
+              <div class="field">
+                <label for="meUser">Username</label>
+                <input id="meUser" type="text" required placeholder="jatin" value="jatin" autocomplete="username" />
+              </div>
+              <div class="field">
+                <label for="mePass">Password</label>
+                <input id="mePass" type="password" required minlength="4" placeholder="Min 4 characters" autocomplete="new-password" />
+              </div>
+            </div>
+            <div class="setup-card">
+              <div class="setup-card-head"><span class="avatar-xs avatar-her">2</span> Person 2</div>
+              <div class="field">
+                <label for="herName">Display name</label>
+                <input id="herName" type="text" required placeholder="Bharti" value="Bharti" />
+              </div>
+              <div class="field">
+                <label for="herUser">Username</label>
+                <input id="herUser" type="text" required placeholder="bharti" value="bharti" autocomplete="username" />
+              </div>
+              <div class="field">
+                <label for="herPass">Password</label>
+                <input id="herPass" type="password" required minlength="4" placeholder="Min 4 characters" autocomplete="new-password" />
+              </div>
+            </div>
+          </div>
+          <button class="btn-primary" type="submit" style="width:100%; height:42px; font-size:14px;">Create Workspace</button>
+        </form>
+      `;
 
-  document.getElementById('navList').addEventListener('click', handleNavClick);
-  document.getElementById('mobileNavList').addEventListener('click', handleNavClick);
-
-  document.getElementById('memberSwitch').addEventListener('click', (e) => {
-    const btn = e.target.closest('.person-pill');
-    if (!btn) return;
-    activeMember = btn.dataset.member === 'her' ? 'her' : 'me';
-    render();
-  });
-
-  document.getElementById('backToMineBtn').addEventListener('click', () => {
-    activeMember = authState.user ? authState.user.id : 'me';
-    render();
-  });
-
-  document.getElementById('brandHome').addEventListener('click', (e) => {
-    e.preventDefault();
-    currentView = 'today';
-    render();
-  });
-
-  document.getElementById('closeModalBtn').addEventListener('click', closeModal);
-  modalBackdrop.addEventListener('click', (e) => {
-    if (e.target === modalBackdrop) closeModal();
-  });
-
-  document.getElementById('quickAddBtn').addEventListener('click', () => openModal('quickAdd'));
-  document.getElementById('themeToggleBtn').addEventListener('click', () => {
-    state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
-    persistState(true);
-    applyTheme();
-  });
-
-  document.addEventListener('click', async (e) => {
-    const el = e.target.closest('[data-action]');
-    if (!el) return;
-    const action = el.dataset.action;
-    const todayKey = todayKeyNow();
-    const member = currentMember();
-
-    if (action === 'toggle-pw') {
-      const inp = el.previousElementSibling;
-      if (inp) {
-        const showing = inp.type === 'text';
-        inp.type = showing ? 'password' : 'text';
-        el.textContent = showing ? 'Show' : 'Hide';
-      }
-      return;
-    }
-
-    if (action === 'open-modal') { openModal(el.dataset.modal); return; }
-    if (action === 'open-schedule-modal') { openScheduleModal(el.dataset.member || activeMember, null); return; }
-    if (action === 'goto-view') { currentView = el.dataset.view || 'today'; render(); return; }
-    if (action === 'switch-member') { activeMember = el.dataset.member === 'her' ? 'her' : 'me'; render(); return; }
-
-    if (action === 'ignite-5m') {
-      const pick = S.getSmallestStarterTask(state, todayKey, activeMember);
-      timer.taskTitle = pick.title;
-      timer.pillar = pick.pillar;
-      timer.totalSeconds = 5 * 60;
-      timer.remainingSeconds = 5 * 60;
-      startTimerInterval();
-      render();
-      showToast(`Started 5 min starter: ${pick.title}`);
-      return;
-    }
-
-    if (action === 'sweep-morning') { runRoutineSweep('morning'); return; }
-    if (action === 'sweep-night') { runRoutineSweep('night'); return; }
-
-    if (action === 'edit-schedule-block') {
-      const mId = el.dataset.member === 'her' ? 'her' : 'me';
-      const target = S.getMember(state, mId);
-      const block = (target.schedule || []).find((b) => b.id === el.dataset.id);
-      if (block) openScheduleModal(mId, block);
-      return;
-    }
-
-    if (action === 'delete-schedule-modal') {
-      const target = S.getMember(state, el.dataset.member);
-      target.schedule = (target.schedule || []).filter((b) => b.id !== el.dataset.id);
-      closeModal();
-      persistState(true);
-      render();
-      showToast('Block deleted');
-      return;
-    }
-
-    if (action === 'copy-schedule-block') {
-      const fromM = S.getMember(state, el.dataset.from);
-      const toM = S.getMember(state, el.dataset.to);
-      const block = (fromM.schedule || []).find((b) => b.id === el.dataset.id);
-      if (!block) return;
-      toM.schedule.push({ ...block, id: S.makeId('sch') });
-      toM.schedule = AP.getSortedSchedule(toM);
-      persistState(true);
-      render();
-      showToast(`Copied to ${toM.name}’s schedule`);
-      return;
-    }
-
-    if (action === 'delete-schedule-block') {
-      const target = S.getMember(state, el.dataset.member);
-      target.schedule = (target.schedule || []).filter((b) => b.id !== el.dataset.id);
-      persistState(true);
-      render();
-      showToast('Block removed');
-      return;
-    }
-
-    if (action === 'logout') {
-      await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-      authState.authenticated = false;
-      authState.user = null;
-      renderAuthGate();
-      return;
-    }
-
-    if (action === 'toggle-habit') {
-      const id = el.dataset.id;
-      const habit = (member.habits || []).find((h) => h.id === id);
-      if (!habit) return;
-      const log = S.ensureDayLog(state, todayKey, activeMember);
-      const nowDone = !log.habitsDone[id];
-      if (nowDone) {
-        log.habitsDone[id] = true;
-        awardXp(habit.xp || 15, `Completed ${habit.title}`, activeMember);
-      } else {
-        delete log.habitsDone[id];
-        awardXp(-(habit.xp || 15), '', activeMember);
-      }
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'delete-habit') {
-      member.habits = (member.habits || []).filter((h) => h.id !== el.dataset.id);
-      persistState(true);
-      render();
-      showToast('Habit removed');
-      return;
-    }
-
-    if (action === 'toggle-top3') {
-      const key = el.dataset.key;
-      const log = S.ensureDayLog(state, todayKey, activeMember);
-      const doneKey = `${key}Done`;
-      const nowDone = !log.top3[doneKey];
-      log.top3[doneKey] = nowDone;
-      awardXp(nowDone ? 25 : -25, nowDone ? 'Commitment completed' : '', activeMember);
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'set-water') {
-      const count = Number(el.dataset.count) || 1;
-      const log = S.ensureDayLog(state, todayKey, activeMember);
-      log.water = log.water === count ? count - 1 : count;
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'save-sleep') {
-      const input = document.getElementById('sleepInput');
-      const val = parseFloat(input.value);
-      if (Number.isNaN(val) || val < 0 || val > 24) return;
-      const log = S.ensureDayLog(state, todayKey, activeMember);
-      log.sleepHours = val;
-      persistState(true);
-      render();
-      showToast('Sleep logged');
-      return;
-    }
-
-    if (action === 'log-workout') {
-      const type = (document.getElementById('workoutTypeInput').value || 'Daily exercise').trim();
-      const minutes = Math.max(5, Number(document.getElementById('workoutMinInput').value) || 30);
-      const log = S.ensureDayLog(state, todayKey, activeMember);
-      const wasDone = Boolean(log.workout && log.workout.done);
-      log.workout = { done: true, type, minutes };
-      const firstEx = (member.habits || []).find((h) => h.pillar === 'health' && h.timeOfDay === 'morning');
-      if (firstEx) log.habitsDone[firstEx.id] = true;
-      if (!wasDone) awardXp(30, 'Workout logged', activeMember);
-      else showToast('Workout updated');
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'timer-preset') {
-      const mins = Number(el.dataset.mins) || 25;
-      clearInterval(timer.intervalId);
-      timer.running = false;
-      timer.totalSeconds = mins * 60;
-      timer.remainingSeconds = mins * 60;
-      render();
-      return;
-    }
-
-    if (action === 'timer-toggle') {
-      if (timer.running) { clearInterval(timer.intervalId); timer.running = false; }
-      else startTimerInterval();
-      render();
-      return;
-    }
-
-    if (action === 'timer-finish-now') {
-      clearInterval(timer.intervalId);
-      timer.running = false;
-      finishFocusSprint();
-      return;
-    }
-
-    if (action === 'filter-cashflow') { cashflowFilter = el.dataset.filter; render(); return; }
-
-    if (action === 'advance-cashflow') {
-      const item = (state.cashflowTasks || []).find((t) => t.id === el.dataset.id);
-      if (!item) return;
-      const order = ['pending', 'doing', 'done', 'paid'];
-      const idx = order.indexOf(item.status);
-      if (idx >= 0 && idx < order.length - 1) {
-        item.status = order[idx + 1];
-        if (item.status === 'done') { item.completedAt = new Date().toISOString(); awardXp(25, 'Task finished'); }
-        if (item.status === 'paid') awardXp(20, 'Marked paid');
-        persistState(true);
-        render();
-      }
-      return;
-    }
-
-    if (action === 'delete-cashflow') {
-      state.cashflowTasks = (state.cashflowTasks || []).filter((t) => t.id !== el.dataset.id);
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'advance-fix') {
-      const item = (state.webFixes || []).find((f) => f.id === el.dataset.id);
-      if (!item) return;
-      const order = ['todo', 'doing', 'done', 'paid'];
-      const idx = order.indexOf(item.status);
-      if (idx >= 0 && idx < order.length - 1) {
-        item.status = order[idx + 1];
-        if (item.status === 'done') awardXp(35, 'Fix finished');
-        if (item.status === 'paid') awardXp(20, 'Marked paid');
-        persistState(true);
-        render();
-      }
-      return;
-    }
-
-    if (action === 'delete-fix') {
-      state.webFixes = (state.webFixes || []).filter((f) => f.id !== el.dataset.id);
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'toggle-milestone') {
-      const proj = (state.webProjects || []).find((p) => p.id === el.dataset.pid);
-      if (!proj) return;
-      const ms = (proj.milestones || []).find((m) => m.id === el.dataset.mid);
-      if (!ms) return;
-      ms.done = !ms.done;
-      awardXp(ms.done ? 30 : -30, ms.done ? 'Milestone completed' : '');
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'add-milestone') {
-      const pid = el.dataset.pid;
-      const input = document.querySelector(`[data-ms-input="${CSS.escape(pid)}"]`);
-      const text = input ? input.value.trim() : '';
-      if (!text) return;
-      const proj = (state.webProjects || []).find((p) => p.id === pid);
-      if (!proj) return;
-      proj.milestones = proj.milestones || [];
-      proj.milestones.push({ id: S.makeId('ms'), title: text, done: false });
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'add-project-payment') {
-      const proj = (state.webProjects || []).find((p) => p.id === el.dataset.id);
-      if (!proj) return;
-      const cur = (state.settings && state.settings.currency) || '₹';
-      const entered = window.prompt(`Payment received for "${proj.name}" (${cur}):`, '5000');
-      const amt = Number(entered);
-      if (!amt || amt <= 0) return;
-      proj.paidAmount = (Number(proj.paidAmount) || 0) + amt;
-      awardXp(35, 'Payment recorded');
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'delete-project') {
-      state.webProjects = (state.webProjects || []).filter((p) => p.id !== el.dataset.id);
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'filter-partner') { partnerOwnerFilter = el.dataset.filter; render(); return; }
-
-    if (action === 'cycle-partner-work') {
-      const item = (state.partnerWork || []).find((w) => w.id === el.dataset.id);
-      if (!item) return;
-      const next = { todo: 'doing', doing: 'done', done: 'todo' };
-      item.status = next[item.status] || 'todo';
-      if (item.status === 'done') awardXp(20, 'Task finished');
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'delete-partner-work') {
-      state.partnerWork = (state.partnerWork || []).filter((w) => w.id !== el.dataset.id);
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'toggle-fun') {
-      const item = (state.partnerFun || []).find((f) => f.id === el.dataset.id);
-      if (!item) return;
-      item.done = !item.done;
-      if (item.done) awardXp(20, 'Plan completed');
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'delete-fun') {
-      state.partnerFun = (state.partnerFun || []).filter((f) => f.id !== el.dataset.id);
-      persistState(true);
-      render();
-      return;
-    }
-
-    if (action === 'run-autopilot-now') {
-      if (serverAvailable) {
-        const res = await fetch('/api/autopilot/run', { method: 'POST' }).catch(() => null);
-        if (res && res.ok) {
+      $('setupForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const submitBtn = e.target.querySelector('button[type="submit"]');
+        if (submitBtn && submitBtn.disabled) return;
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Creating…';
+        }
+        const payload = {
+          me: {
+            name: $('meName').value.trim(),
+            username: $('meUser').value.trim(),
+            password: $('mePass').value,
+          },
+          her: {
+            name: $('herName').value.trim(),
+            username: $('herUser').value.trim(),
+            password: $('herPass').value,
+          },
+        };
+        try {
+          const res = await fetch('/api/auth/setup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
           const data = await res.json();
-          if (data.state) {
-            state = AP.ensureAutopilotState(S.normalizeState(data.state));
-            lastKnownRevision = (state.meta && state.meta.revision) || lastKnownRevision;
+          if (!res.ok) {
+            showAuthGate(data.error || 'Could not create workspace');
+            return;
           }
-          render();
-          showToast(data.actions && data.actions.length ? data.actions[0] : 'Autopilot is up to date');
-          return;
+          app.auth.configured = true;
+          app.auth.authenticated = true;
+          app.auth.user = data.user;
+          app.auth.accounts = data.accounts || [];
+          app.ui.activeMember = data.user.id === 'her' ? 'her' : 'me';
+          app.ui.quickAssignTo = app.ui.activeMember;
+          saveOfflineAuthCache();
+          await enterWorkspace();
+        } catch {
+          showAuthGate('Network error. Please try again.');
         }
-      }
-      const { actions } = AP.runDailyAutopilot(state, todayKey);
-      persistState(true);
-      render();
-      showToast(actions[0] || 'Autopilot is up to date');
+      });
       return;
     }
 
-    if (action === 'test-notify') {
-      const res = await fetch('/api/autopilot/test-notify', { method: 'POST' }).catch(() => null);
-      showToast(res && res.ok ? 'Test alert sent' : 'Could not send test alert');
-      return;
-    }
+    card.className = 'auth-shell';
+    const hints = (app.auth.accounts || [])
+      .map(
+        (acc) => `
+          <button type="button" class="auth-hint-btn" data-fill-user="${esc(acc.username)}">
+            <span class="avatar-xs ${acc.id === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(acc.name))}</span>
+            <span>${esc(acc.name)}</span>
+          </button>
+        `
+      )
+      .join('');
 
-    if (action === 'toggle-recurring') {
-      const rule = (state.recurringCashflow || []).find((r) => r.id === el.dataset.id);
-      if (!rule) return;
-      rule.active = rule.active === false;
-      persistState(true);
-      render();
-      return;
-    }
+    card.innerHTML = `
+      <div class="auth-brand">
+        <span class="brand-mark">${ICONS.check}</span>
+        <span class="brand-text">PersonalTrack</span>
+      </div>
+      <h1 class="auth-title">Welcome back</h1>
+      <p class="auth-sub">Sign in to your shared Habits, Work, and Wishlist.</p>
+      ${hints ? `<div class="auth-user-hints">${hints}</div>` : ''}
+      ${errorMsg ? `<div class="auth-error">${esc(errorMsg)}</div>` : ''}
+      <form id="loginForm" class="form-stack">
+        <div class="field">
+          <label for="loginUser">Username</label>
+          <input id="loginUser" type="text" required autocomplete="username" placeholder="Enter username" />
+        </div>
+        <div class="field">
+          <label for="loginPass">Password</label>
+          <input id="loginPass" type="password" required autocomplete="current-password" placeholder="Enter password" />
+        </div>
+        <button class="btn-primary" type="submit" style="width:100%; height:42px; font-size:14px;">Sign in</button>
+      </form>
+    `;
 
-    if (action === 'delete-recurring') {
-      state.recurringCashflow = (state.recurringCashflow || []).filter((r) => r.id !== el.dataset.id);
-      persistState(true);
-      render();
-      return;
-    }
+    card.querySelectorAll('[data-fill-user]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('loginUser').value = btn.dataset.fillUser;
+        $('loginPass').focus();
+      });
+    });
 
-    if (action === 'server-backup') {
-      const res = await fetch('/api/backup', { method: 'POST' }).catch(() => null);
-      showToast(res && res.ok ? 'Backup snapshot saved' : 'Backup failed');
-      return;
-    }
-
-    if (action === 'export-json') {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `personaltrack-backup-${todayKey}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast('Exported JSON');
-      return;
-    }
-
-    if (action === 'import-json') { importFileInput.click(); return; }
-
-    if (action === 'clear-demo') {
-      if (!window.confirm('Clear current tasks in Work & Together while keeping your schedules, habits, and accounts?')) return;
-      state.cashflowTasks = [];
-      state.webFixes = [];
-      state.webProjects = [];
-      state.partnerWork = [];
-      state.partnerFun = [];
-      persistState(true);
-      render();
-      showToast('Sample tasks cleared');
-    }
-  });
-
-  document.addEventListener('change', (e) => {
-    const el = e.target;
-    if (el.dataset.action === 'toggle-ap-flag') {
-      AP.ensureAutopilotState(state);
-      state.autopilot[el.dataset.key] = Boolean(el.checked);
-      persistState(true);
-      updateChrome();
-      if (currentView === 'autopilot') render();
-      showToast('Setting updated');
-    }
-  });
-
-  // Auto-suggest username on Setup + inline input persistence
-  document.addEventListener('input', (e) => {
-    const el = e.target;
-    if (el.id === 'setupHerName') {
-      const userInp = document.getElementById('setupHerUser');
-      if (userInp && !userInp.dataset.touched) {
-        userInp.value = el.value.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-      }
-      return;
-    }
-    if (el.id === 'setupHerUser') {
-      el.dataset.touched = '1';
-      return;
-    }
-
-    const action = el.dataset.action;
-    if (!action) return;
-
-    if (action === 'edit-top3') {
-      const log = S.ensureDayLog(state, todayKeyNow(), activeMember);
-      log.top3[el.dataset.key] = el.value;
-      persistState(false);
-      return;
-    }
-
-    if (action === 'edit-reflection') {
-      const log = S.ensureDayLog(state, todayKeyNow(), activeMember);
-      log.reflection[el.dataset.field] = el.value;
-      persistState(false);
-    }
-  });
-
-  document.addEventListener('submit', async (e) => {
-    const form = e.target;
-
-    // Fast inline schedule add inside Together
-    if (form.dataset.inlineSched) {
+    $('loginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const mId = form.dataset.inlineSched === 'her' ? 'her' : 'me';
-      const fd = new FormData(form);
-      const title = String(fd.get('title') || '').trim();
-      const time = String(fd.get('time') || '18:00');
-      if (!title) return;
-      const target = S.getMember(state, mId);
-      target.schedule.push({ id: S.makeId('sch'), time, endTime: '', title, area: 'life', note: '' });
-      target.schedule = AP.getSortedSchedule(target);
-      persistState(true);
-      render();
-      showToast(`Added to ${target.name}’s schedule`);
-      return;
-    }
-
-    // Auth Setup Form
-    if (form.id === 'authSetupForm') {
-      e.preventDefault();
-      const btn = document.getElementById('setupSubmitBtn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Creating accounts...'; }
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      if (submitBtn && submitBtn.disabled) return;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Signing in…';
+      }
+      const username = $('loginUser').value.trim();
+      const password = $('loginPass').value;
       try {
-        const fd = new FormData(form);
-        const res = await fetch('/api/auth/setup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            me: { name: fd.get('meName'), username: fd.get('meUser'), password: fd.get('mePass') },
-            her: { name: fd.get('herName'), username: fd.get('herUser'), password: fd.get('herPass') },
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          renderAuthGate(data.error || 'Could not complete setup.');
-          return;
-        }
-        authState = { ...data, authenticated: true };
-        await loadWorkspaceAfterAuth();
-        showToast('Workspace ready!');
-      } catch {
-        renderAuthGate('Network error — check your connection and try again.');
-      }
-      return;
-    }
-
-    // Auth Login Form
-    if (form.id === 'authLoginForm') {
-      e.preventDefault();
-      const btn = document.getElementById('loginSubmitBtn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Signing in...'; }
-      try {
-        const fd = new FormData(form);
         const res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }),
+          body: JSON.stringify({ username, password }),
         });
         const data = await res.json();
         if (!res.ok) {
-          renderAuthGate(data.error || 'Incorrect username or password.');
+          showAuthGate(data.error || 'Incorrect username or password.');
           return;
         }
-        authState = { ...data, authenticated: true };
-        await loadWorkspaceAfterAuth();
-        showToast(`Welcome back, ${data.user.name}`);
+        app.auth.authenticated = true;
+        app.auth.user = data.user;
+        app.auth.accounts = data.accounts || [];
+        app.ui.activeMember = data.user.id === 'her' ? 'her' : 'me';
+        app.ui.quickAssignTo = app.ui.activeMember;
+        saveOfflineAuthCache();
+        await enterWorkspace();
       } catch {
-        renderAuthGate('Network error — please try again.');
+        showAuthGate('Network error. Please try again.');
       }
-      return;
+    });
+  }
+
+  // ---- Navigation & Chrome ----
+  function setView(viewName, updateHash = true) {
+    const next = VALID_VIEWS.includes(viewName) ? viewName : 'habits';
+    app.ui.view = next;
+    if (updateHash && window.location.hash !== `#${next}`) {
+      window.location.hash = `#${next}`;
+    }
+    renderChrome();
+    renderView();
+  }
+
+  function renderChrome() {
+    document.querySelectorAll('[data-view]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.view === app.ui.view);
+    });
+
+    const activeId = currentUserId();
+    const meName = memberName('me');
+    const herName = memberName('her');
+
+    const topMe = $('topUserMe');
+    const topHer = $('topUserHer');
+    if (topMe) {
+      topMe.classList.toggle('active', activeId === 'me');
+      topMe.setAttribute('aria-pressed', activeId === 'me' ? 'true' : 'false');
+    }
+    if (topHer) {
+      topHer.classList.toggle('active', activeId === 'her');
+      topHer.setAttribute('aria-pressed', activeId === 'her' ? 'true' : 'false');
+    }
+    if ($('topUserNameMe')) $('topUserNameMe').textContent = meName;
+    if ($('topUserNameHer')) $('topUserNameHer').textContent = herName;
+    if ($('topUserAvatarMe')) $('topUserAvatarMe').textContent = initial(meName);
+    if ($('topUserAvatarHer')) $('topUserAvatarHer').textContent = initial(herName);
+
+    const workCounts = store.getWorkCounts(app.state, activeId);
+    const activeCount = workCounts.active;
+
+    const badgeDesk = $('badgeWorkDesktop');
+    if (badgeDesk) {
+      badgeDesk.textContent = String(activeCount);
+      badgeDesk.classList.toggle('hidden', activeCount === 0);
     }
 
-    // Account Update Form
-    if (form.dataset.accountForm) {
-      e.preventDefault();
-      const fd = new FormData(form);
-      const accountId = form.dataset.accountForm;
-      try {
-        const res = await fetch('/api/auth/update-account', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            accountId,
-            name: fd.get('name'),
-            username: fd.get('username'),
-            newPassword: fd.get('newPassword'),
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) { showToast(data.error || 'Could not update account'); return; }
-        authState.accounts = data.accounts;
-        const updated = data.accounts.find((a) => a.id === accountId);
-        if (updated) S.getMember(state, accountId).name = updated.name;
-        if (authState.user && authState.user.id === accountId && updated) authState.user.name = updated.name;
-        render();
-        showToast('Account updated');
-      } catch {
-        showToast('Network error updating account');
+    const badgeMob = $('badgeWorkMobile');
+    if (badgeMob) {
+      badgeMob.textContent = activeCount > 99 ? '99+' : String(activeCount);
+      badgeMob.classList.toggle('hidden', activeCount === 0);
+    }
+
+    const uid = signedInUserId();
+    const today = todayKey();
+    const unreadAct = store.getUnreadActivityCount(app.state, uid);
+    const overdueMine = (app.state.workItems || []).filter(
+      (w) => w.status !== 'done' && w.assignedTo === uid && w.dueDate && w.dueDate < today
+    ).length;
+    const notifCount = unreadAct + overdueMine;
+    const badgeNotif = $('badgeNotif');
+    if (badgeNotif) {
+      badgeNotif.textContent = notifCount > 9 ? '9+' : String(notifCount);
+      badgeNotif.classList.toggle('hidden', notifCount === 0);
+    }
+
+    const addLabel = $('primaryAddLabel');
+    const fab = $('mobileFabBtn');
+    if (app.ui.view === 'habits') {
+      if (addLabel) addLabel.textContent = 'Habit';
+      if (fab) fab.setAttribute('aria-label', 'Add habit');
+    } else if (app.ui.view === 'work') {
+      if (addLabel) addLabel.textContent = 'Task';
+      if (fab) fab.setAttribute('aria-label', 'Add task');
+    } else {
+      if (addLabel) addLabel.textContent = 'Wish';
+      if (fab) fab.setAttribute('aria-label', 'Add wishlist item');
+    }
+
+    renderPwaInstallBanner();
+  }
+
+  function renderView() {
+    const container = $('viewContainer');
+    if (!container) return;
+
+    if (app.ui.view === 'work') renderWorkView(container);
+    else if (app.ui.view === 'wishlist') renderWishlistView(container);
+    else renderHabitsView(container);
+  }
+
+  // ---- VIEW 1: HABITS ----
+  function renderHabitsView(container) {
+    const today = todayKey();
+    const activeId = currentUserId();
+    const partnerId = otherUserId();
+    const meStats = store.getTodayHabitStats(app.state, 'me', today);
+    const herStats = store.getTodayHabitStats(app.state, 'her', today);
+    const member = store.getMember(app.state, activeId);
+    const stats = activeId === 'her' ? herStats : meStats;
+    const partnerStats = activeId === 'her' ? meStats : herStats;
+
+    const habits = [...(member.habits || [])].sort((a, b) => {
+      const ha = HINT_ORDER[a.timeHint] ?? 1;
+      const hb = HINT_ORDER[b.timeHint] ?? 1;
+      if (ha !== hb) return ha - hb;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+
+    const days = store.getLastNDays(today, app.ui.habitDays);
+    const last7 = store.getLastNDays(today, 7);
+
+    let bestStreak = 0;
+    let total7Cells = 0;
+    let done7Cells = 0;
+    for (const h of habits) {
+      const s = store.getHabitStreak(app.state, activeId, h.id, today);
+      if (s > bestStreak) bestStreak = s;
+      for (const dk of last7) {
+        total7Cells += 1;
+        if (store.isHabitDone(app.state, activeId, h.id, dk)) done7Cells += 1;
       }
+    }
+    const rate7 = total7Cells > 0 ? Math.round((done7Cells / total7Cells) * 100) : 0;
+
+    const r = 20;
+    const circ = 2 * Math.PI * r;
+    const offset = circ - (stats.pct / 100) * circ;
+
+    const headHtml = `
+      <div class="page-head">
+        <div>
+          <div class="page-eyebrow">${esc(formatFullDayLabel(today))}</div>
+          <h1 class="page-title">${esc(member.name)}'s Habits</h1>
+          <p class="page-subtitle">Daily consistency and streak tracker</p>
+        </div>
+        <div class="head-controls">
+          <div class="segmented" role="group" aria-label="History range">
+            <button type="button" class="seg-btn ${app.ui.habitDays === 7 ? 'active' : ''}" data-habit-days="7">7d</button>
+            <button type="button" class="seg-btn ${app.ui.habitDays === 14 ? 'active' : ''}" data-habit-days="14">14d</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (habits.length === 0) {
+      container.innerHTML = `
+        ${headHtml}
+        <div class="empty-state">
+          <div class="empty-icon">${ICONS.habitsEmpty}</div>
+          <h2 class="empty-title">No habits for ${esc(member.name)} yet</h2>
+          <p class="empty-desc">Start small with 2 or 3 daily habits you genuinely want to keep. Track streaks and tap past days anytime to stay accurate.</p>
+          <button type="button" class="btn-primary" id="emptyAddHabitBtn">${ICONS.plus} Add first habit</button>
+        </div>
+      `;
+      bindHabitHeaderControls(container);
+      const addBtn = $('emptyAddHabitBtn');
+      if (addBtn) addBtn.addEventListener('click', () => openHabitModal(null, activeId));
       return;
     }
 
-    if (form.id === 'settingsForm') {
-      e.preventDefault();
-      const fd = new FormData(form);
-      const member = currentMember();
-      state.settings.currency = String(fd.get('currency') || '₹');
-      state.settings.monthlyGoal = Math.max(1000, Number(fd.get('monthlyGoal')) || 60000);
-      member.waterGoalGlasses = Math.max(4, Number(fd.get('waterGoalGlasses')) || 8);
-      member.sleepGoalHours = Math.max(5, Number(fd.get('sleepGoalHours')) || 7.5);
-      persistState(true);
-      render();
-      showToast('Goals saved');
-      return;
+    const bentoHtml = `
+      <div class="habit-bento">
+        <div class="bento-card primary">
+          <div class="progress-ring-box" aria-hidden="true">
+            <svg width="52" height="52" viewBox="0 0 52 52">
+              <circle class="progress-ring-bg" cx="26" cy="26" r="${r}" />
+              <circle class="progress-ring-fg ${activeId === 'her' ? 'member-her' : ''}" cx="26" cy="26" r="${r}"
+                stroke-dasharray="${circ.toFixed(1)}"
+                stroke-dashoffset="${offset.toFixed(1)}" />
+            </svg>
+            <span class="progress-ring-num">${stats.pct}%</span>
+          </div>
+          <div>
+            <div class="habit-progress-title">${stats.done} of ${stats.total} done today</div>
+            <div class="habit-progress-sub">
+              ${stats.done === stats.total ? `Perfect day for ${esc(member.name)}!` : `${stats.total - stats.done} left for ${esc(member.name)}`}
+            </div>
+          </div>
+        </div>
+
+        <div class="bento-card">
+          <div class="bento-label">${ICONS.flame} Best Streak</div>
+          <div class="bento-value">${bestStreak}<span class="bento-sub">${bestStreak === 1 ? 'day' : 'days'}</span></div>
+        </div>
+
+        <div class="bento-card">
+          <div class="bento-label">7-Day Rate</div>
+          <div class="bento-value">${rate7}%<span class="bento-sub">${done7Cells}/${total7Cells}</span></div>
+        </div>
+
+        <button type="button" class="bento-card partner-card clickable" data-switch-partner="1" title="Switch to ${esc(memberName(partnerId))}'s habits">
+          <div class="bento-label">${esc(memberName(partnerId))} today</div>
+          <div class="partner-glance-row">
+            <span class="avatar-xs ${partnerId === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(memberName(partnerId)))}</span>
+            <span class="partner-glance-name">${partnerStats.done}/${partnerStats.total}</span>
+            <span class="bento-sub">${partnerStats.total > 0 ? `${partnerStats.pct}%` : ''}</span>
+            <span class="partner-switch-arrow" aria-hidden="true">${ICONS.chevronRight}</span>
+          </div>
+        </button>
+      </div>
+    `;
+
+    const quickAddHtml = `
+      <form class="quick-add-bar" id="quickHabitForm">
+        <span class="quick-add-icon">${ICONS.plusMuted}</span>
+        <input type="text" id="quickHabitTitle" placeholder="New habit for ${esc(member.name)}… (press Enter)" required />
+        <select id="quickHabitHint" aria-label="Schedule hint">
+          <option value="morning">Morning</option>
+          <option value="anytime" selected>Anytime</option>
+          <option value="evening">Evening</option>
+        </select>
+        <button type="submit" class="btn-primary">Add habit</button>
+      </form>
+    `;
+
+    const dayHeaders = days
+      .map((dk) => {
+        const isToday = dk === today;
+        const wk = store.formatWeekdayShort(dk).slice(0, 2);
+        const num = store.formatDayNumber(dk);
+        return `
+          <th class="${isToday ? 'is-today' : ''}" title="${esc(dk)}">
+            <div class="day-head-stack">
+              <span class="day-head-wk">${esc(wk)}</span>
+              <span class="day-head-num">${esc(num)}</span>
+            </div>
+          </th>
+        `;
+      })
+      .join('');
+
+    const rowsHtml = habits
+      .map((h) => {
+        const doneToday = store.isHabitDone(app.state, activeId, h.id, today);
+        const streak = store.getHabitStreak(app.state, activeId, h.id, today);
+        const popToday = app.ui.lastCheckedKey === `${activeId}:${h.id}:${today}`;
+        const dayCells = days
+          .map((dk) => {
+            const done = store.isHabitDone(app.state, activeId, h.id, dk);
+            const isToday = dk === today;
+            const pop = app.ui.lastCheckedKey === `${activeId}:${h.id}:${dk}`;
+            return `
+              <td class="${isToday ? 'is-today-col' : ''}">
+                <button
+                  type="button"
+                  class="day-dot-btn ${done ? `done member-${activeId}` : ''} ${isToday ? 'is-today' : ''} ${pop && done ? 'just-checked' : ''}"
+                  data-toggle-day="${esc(dk)}"
+                  data-habit-id="${esc(h.id)}"
+                  aria-label="${esc(h.title)} on ${esc(dk)}: ${done ? 'done' : 'not done'}"
+                  aria-pressed="${done ? 'true' : 'false'}"
+                  title="${esc(store.formatShortDate(dk))}${isToday ? ' (Today)' : ''}"
+                >${ICONS.checkSm}</button>
+              </td>
+            `;
+          })
+          .join('');
+
+        return `
+          <tr>
+            <td class="habit-info-cell">
+              <div class="habit-main-row">
+                <button
+                  type="button"
+                  class="check-circle member-${activeId} ${doneToday ? 'done' : ''} ${popToday && doneToday ? 'just-checked' : ''}"
+                  data-toggle-day="${esc(today)}"
+                  data-habit-id="${esc(h.id)}"
+                  aria-label="Toggle ${esc(h.title)} for today"
+                  aria-pressed="${doneToday ? 'true' : 'false'}"
+                >${doneToday ? ICONS.check : ''}</button>
+                <div class="habit-text">
+                  <div class="habit-title-line">
+                    <span class="habit-title ${doneToday ? 'done' : ''}">${esc(h.title)}</span>
+                    <span class="hint-tag ${esc(h.timeHint)}">${hintIcon(h.timeHint)}${esc(h.timeHint)}</span>
+                    ${h.reminderTime ? `<span class="badge badge-reminder" title="Daily reminder">${ICONS.bellXs}<span>${esc(h.reminderTime)}</span></span>` : ''}
+                  </div>
+                  ${h.note ? `<div class="habit-note">${esc(h.note)}</div>` : ''}
+                </div>
+              </div>
+            </td>
+            <td>
+              <span class="streak-pill ${streak > 0 ? 'active' : ''}" title="Current streak">
+                ${streak > 0 ? ICONS.flame : ''}${streak}d
+              </span>
+            </td>
+            ${dayCells}
+            <td>
+              <div class="row-actions">
+                <button type="button" class="icon-btn-quiet" data-edit-habit="${esc(h.id)}" title="Edit habit" aria-label="Edit ${esc(h.title)}">${ICONS.edit}</button>
+                <button type="button" class="icon-btn-quiet danger" data-del-habit="${esc(h.id)}" title="Delete habit" aria-label="Delete ${esc(h.title)}">${ICONS.trash}</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const mobileCardsHtml = habits
+      .map((h) => {
+        const doneToday = store.isHabitDone(app.state, activeId, h.id, today);
+        const streak = store.getHabitStreak(app.state, activeId, h.id, today);
+        const popToday = app.ui.lastCheckedKey === `${activeId}:${h.id}:${today}`;
+        const stripCells = days
+          .map((dk) => {
+            const done = store.isHabitDone(app.state, activeId, h.id, dk);
+            const isToday = dk === today;
+            const pop = app.ui.lastCheckedKey === `${activeId}:${h.id}:${dk}`;
+            const wk = store.formatWeekdayShort(dk).slice(0, 2);
+            const num = store.formatDayNumber(dk);
+            return `
+              <button
+                type="button"
+                class="mhabit-day ${done ? `done member-${activeId}` : ''} ${isToday ? 'is-today' : ''} ${pop && done ? 'just-checked' : ''}"
+                data-toggle-day="${esc(dk)}"
+                data-habit-id="${esc(h.id)}"
+                aria-label="${esc(h.title)} on ${esc(dk)}: ${done ? 'done' : 'not done'}"
+                aria-pressed="${done ? 'true' : 'false'}"
+              >
+                <span class="mhabit-day-wk">${esc(wk)}</span>
+                <span class="mhabit-day-box">${done ? ICONS.checkSm : esc(num)}</span>
+              </button>
+            `;
+          })
+          .join('');
+
+        return `
+          <article class="mhabit-card ${doneToday ? 'is-done-today' : ''}">
+            <div class="mhabit-head">
+              <button
+                type="button"
+                class="check-circle mhabit-today-btn member-${activeId} ${doneToday ? 'done' : ''} ${popToday && doneToday ? 'just-checked' : ''}"
+                data-toggle-day="${esc(today)}"
+                data-habit-id="${esc(h.id)}"
+                aria-label="Toggle ${esc(h.title)} for today"
+                aria-pressed="${doneToday ? 'true' : 'false'}"
+              >${doneToday ? ICONS.check : ''}</button>
+              <div class="mhabit-info">
+                <div class="mhabit-title-row">
+                  <span class="habit-title ${doneToday ? 'done' : ''}">${esc(h.title)}</span>
+                </div>
+                <div class="mhabit-badges">
+                  <span class="hint-tag ${esc(h.timeHint)}">${hintIcon(h.timeHint)}${esc(h.timeHint)}</span>
+                  ${h.reminderTime ? `<span class="badge badge-reminder">${ICONS.bellXs}<span>${esc(h.reminderTime)}</span></span>` : ''}
+                  <span class="streak-pill ${streak > 0 ? 'active' : ''}">${streak > 0 ? ICONS.flame : ''}${streak}d</span>
+                </div>
+                ${h.note ? `<div class="habit-note">${esc(h.note)}</div>` : ''}
+              </div>
+              <div class="mhabit-actions">
+                <button type="button" class="icon-btn-quiet" data-edit-habit="${esc(h.id)}" title="Edit habit" aria-label="Edit ${esc(h.title)}">${ICONS.edit}</button>
+                <button type="button" class="icon-btn-quiet danger" data-del-habit="${esc(h.id)}" title="Delete habit" aria-label="Delete ${esc(h.title)}">${ICONS.trash}</button>
+              </div>
+            </div>
+            <div class="mhabit-strip ${days.length > 7 ? 'is-14d' : ''}">
+              ${stripCells}
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    container.innerHTML = `
+      ${headHtml}
+      ${bentoHtml}
+      ${quickAddHtml}
+      <div class="panel habit-table-desktop">
+        <div class="habit-table-wrap">
+          <table class="habit-grid">
+            <thead>
+              <tr>
+                <th class="col-habit">Habit</th>
+                <th class="col-streak">Streak</th>
+                ${dayHeaders}
+                <th class="col-actions"></th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="habit-cards-mobile">
+        ${mobileCardsHtml}
+      </div>
+    `;
+
+    bindHabitHeaderControls(container);
+    upgradeSelects(container);
+    upgradeDateInputs(container);
+
+    const partnerCard = container.querySelector('[data-switch-partner]');
+    if (partnerCard) {
+      partnerCard.addEventListener('click', () => setActiveMember(partnerId));
     }
 
-    if (form.id === 'remindersForm') {
-      e.preventDefault();
-      AP.ensureAutopilotState(state);
-      const fd = new FormData(form);
-      for (const rem of state.autopilot.reminders || []) {
-        rem.enabled = fd.get(`rem_en_${rem.id}`) === 'on';
-        const t = String(fd.get(`rem_time_${rem.id}`) || rem.time).trim();
-        if (/^\d{2}:\d{2}$/.test(t)) rem.time = t;
+    const qForm = $('quickHabitForm');
+    if (qForm) {
+      qForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = $('quickHabitTitle').value.trim();
+        if (!title) return;
+        const timeHint = $('quickHabitHint').value;
+        member.habits.push(
+          store.normalizeHabit({
+            id: store.makeId('hab'),
+            title,
+            note: '',
+            timeHint,
+            createdAt: new Date().toISOString(),
+          })
+        );
+        queueSave();
+        renderHabitsView(container);
+        const nextInput = $('quickHabitTitle');
+        if (nextInput) nextInput.focus();
+      });
+    }
+
+    container.querySelectorAll('[data-toggle-day]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hid = btn.dataset.habitId;
+        const dk = btn.dataset.toggleDay;
+        const nextVal = store.toggleHabitDone(app.state, activeId, hid, dk);
+        if (nextVal) markPop(`${activeId}:${hid}:${dk}`);
+        queueSave();
+        renderHabitsView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-edit-habit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const habit = (member.habits || []).find((h) => h.id === btn.dataset.editHabit);
+        if (habit) openHabitModal(habit, activeId);
+      });
+    });
+
+    container.querySelectorAll('[data-del-habit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        deleteHabit(activeId, btn.dataset.delHabit);
+      });
+    });
+  }
+
+  function bindHabitHeaderControls(container) {
+    container.querySelectorAll('[data-habit-days]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        app.ui.habitDays = Number(btn.dataset.habitDays) === 7 ? 7 : 14;
+        renderHabitsView(container);
+      });
+    });
+  }
+
+  function deleteHabit(memberId, habitId) {
+    const member = store.getMember(app.state, memberId);
+    const idx = member.habits.findIndex((h) => h.id === habitId);
+    if (idx < 0) return;
+    const removed = member.habits.splice(idx, 1)[0];
+    const savedLogs = {};
+    for (const [dk, entry] of Object.entries(member.habitLogs || {})) {
+      if (entry && entry[habitId]) {
+        savedLogs[dk] = true;
+        delete entry[habitId];
+        if (Object.keys(entry).length === 0) delete member.habitLogs[dk];
       }
-      state.autopilot.ntfyTopic = String(fd.get('ntfyTopic') || '').trim();
-      state.autopilot.webhookUrl = String(fd.get('webhookUrl') || '').trim();
-      persistState(true);
-      render();
-      showToast('Alerts saved');
-      return;
     }
-
-    if (form.id === 'weeklyPlanForm') {
-      e.preventDefault();
-      const member = currentMember();
-      const fd = new FormData(form);
-      for (const day of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']) {
-        member.weeklyWorkouts[day] = String(fd.get(`wk_${day}`) || '').trim();
-        member.weeklyCarePlan[day] = String(fd.get(`hr_${day}`) || '').trim();
+    for (const [dk, entry] of Object.entries(member.habitLogMeta || {})) {
+      if (entry && Object.prototype.hasOwnProperty.call(entry, habitId)) {
+        delete entry[habitId];
+        if (Object.keys(entry).length === 0) delete member.habitLogMeta[dk];
       }
-      persistState(true);
-      render();
-      showToast('Weekly plan saved');
-      return;
     }
-
-    const type = form.dataset.form;
-    if (!type) return;
-    e.preventDefault();
-    const fd = new FormData(form);
-    const member = currentMember();
-
-    if (type === 'scheduleBlock') {
-      const editId = form.dataset.editId;
-      const targetVal = String(fd.get('targetMember') || activeMember);
-      const blockData = {
-        time: String(fd.get('time') || '09:00'),
-        endTime: String(fd.get('endTime') || ''),
-        title: String(fd.get('title') || '').trim(),
-        area: String(fd.get('area') || 'career'),
-        note: String(fd.get('note') || '').trim(),
-      };
-      if (editId) {
-        const m = S.getMember(state, targetVal);
-        const existing = (m.schedule || []).find((b) => b.id === editId);
-        if (existing) Object.assign(existing, blockData);
-        m.schedule = AP.getSortedSchedule(m);
-        showToast('Block updated');
-      } else {
-        const targets = targetVal === 'both' ? ['me', 'her'] : [targetVal];
-        for (const tid of targets) {
-          const m = S.getMember(state, tid);
-          m.schedule.push({ id: S.makeId('sch'), ...blockData });
-          m.schedule = AP.getSortedSchedule(m);
+    store.recordTombstone(app.state, habitId);
+    queueSave();
+    renderView();
+    showToast(`Deleted "${removed.title}"`, {
+      onUndo: () => {
+        const liveMember = store.getMember(app.state, memberId);
+        const prevDeadAt = store.clearTombstone(app.state, habitId);
+        if (!liveMember.habits.some((h) => h.id === removed.id)) {
+          removed.updatedAt = store.nextUndoTimestamp(prevDeadAt);
+          liveMember.habits.splice(Math.min(idx, liveMember.habits.length), 0, removed);
         }
-        showToast(targetVal === 'both' ? 'Added to both schedules' : 'Block added');
-      }
-    } else if (type === 'habit') {
-      member.habits.push({
-        id: S.makeId('hab'),
-        title: String(fd.get('title') || '').trim(),
-        pillar: String(fd.get('pillar') || 'health'),
-        timeOfDay: String(fd.get('timeOfDay') || 'day'),
-        xp: 20,
-        note: String(fd.get('note') || '').trim(),
-        active: true,
-      });
-      showToast('Habit added');
-    } else if (type === 'cashflow') {
-      state.cashflowTasks.unshift({
-        id: S.makeId('cf'),
-        title: String(fd.get('title') || '').trim(),
-        client: String(fd.get('client') || '').trim(),
-        category: String(fd.get('category') || 'form'),
-        amount: Math.max(0, Number(fd.get('amount')) || 0),
-        dueDate: String(fd.get('dueDate') || ''),
-        status: 'pending',
-        notes: String(fd.get('notes') || '').trim(),
-        createdAt: new Date().toISOString(),
-        completedAt: null,
-      });
-      showToast('Task added');
-    } else if (type === 'recurringCashflow') {
-      AP.ensureAutopilotState(state);
-      state.recurringCashflow.unshift({
-        id: S.makeId('rec'),
-        title: String(fd.get('title') || '').trim(),
-        client: String(fd.get('client') || '').trim(),
-        category: String(fd.get('category') || 'loan'),
-        amount: Math.max(0, Number(fd.get('amount')) || 0),
-        frequency: String(fd.get('frequency') || 'monthly'),
-        dayOfMonth: Math.min(28, Math.max(1, Number(fd.get('dayOfMonth')) || 5)),
-        dayOfWeek: String(fd.get('dayOfWeek') || 'Mon'),
-        leadDays: Math.min(7, Math.max(0, Number(fd.get('leadDays')) || 0)),
-        active: true,
-        lastSpawnedCycle: null,
-        notes: '',
-      });
-      AP.runDailyAutopilot(state, todayKeyNow());
-      showToast('Recurring client saved');
-    } else if (type === 'webFix') {
-      state.webFixes.unshift({
-        id: S.makeId('fix'),
-        title: String(fd.get('title') || '').trim(),
-        client: String(fd.get('client') || '').trim(),
-        amount: Math.max(0, Number(fd.get('amount')) || 0),
-        dueDate: String(fd.get('dueDate') || ''),
-        status: 'todo',
-        notes: '',
-        createdAt: new Date().toISOString(),
-      });
-      showToast('Fix added');
-    } else if (type === 'webProject') {
-      const rawMs = String(fd.get('milestones') || '')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((title) => ({ id: S.makeId('ms'), title, done: false }));
-      state.webProjects.unshift({
-        id: S.makeId('proj'),
-        name: String(fd.get('name') || '').trim(),
-        client: String(fd.get('client') || '').trim(),
-        budget: Math.max(0, Number(fd.get('budget')) || 0),
-        paidAmount: Math.max(0, Number(fd.get('paidAmount')) || 0),
-        deadline: String(fd.get('deadline') || ''),
-        status: 'active',
-        milestones: rawMs,
-        notes: '',
-        createdAt: new Date().toISOString(),
-      });
-      showToast('Project created');
-    } else if (type === 'partnerWork') {
-      state.partnerWork.unshift({
-        id: S.makeId('pw'),
-        title: String(fd.get('title') || '').trim(),
-        owner: String(fd.get('owner') || 'her'),
-        status: 'todo',
-        dueDate: String(fd.get('dueDate') || ''),
-        notes: String(fd.get('notes') || '').trim(),
-      });
-      showToast('Task added');
-    } else if (type === 'partnerFun') {
-      state.partnerFun.unshift({
-        id: S.makeId('pf'),
-        title: String(fd.get('title') || '').trim(),
-        category: 'date',
-        when: String(fd.get('when') || 'Soon').trim(),
-        done: false,
-        notes: String(fd.get('notes') || '').trim(),
-      });
-      showToast('Plan added');
-    } else if (type === 'healthCheck') {
-      member.healthChecks.unshift({
-        id: S.makeId('hc'),
-        date: todayKeyNow(),
-        energy: Math.min(5, Math.max(1, Number(fd.get('energy')) || 3)),
-        stress: Math.min(5, Math.max(1, Number(fd.get('stress')) || 3)),
-        sleepAvg: Number(fd.get('sleepAvg')) || 7,
-        hairNote: String(fd.get('hairNote') || '').trim(),
-      });
-      awardXp(20, 'Check-in saved', activeMember);
+        if (!liveMember.habitLogs) liveMember.habitLogs = {};
+        if (!liveMember.habitLogMeta) liveMember.habitLogMeta = {};
+        const nowMs = Date.now();
+        for (const dk of Object.keys(savedLogs)) {
+          if (!liveMember.habitLogs[dk]) liveMember.habitLogs[dk] = {};
+          liveMember.habitLogs[dk][habitId] = true;
+          if (!liveMember.habitLogMeta[dk]) liveMember.habitLogMeta[dk] = {};
+          liveMember.habitLogMeta[dk][habitId] = { done: true, at: nowMs };
+        }
+        queueSave();
+        renderView();
+      },
+    });
+  }
+
+  function openHabitModal(habit = null, memberId = currentUserId()) {
+    const isEdit = Boolean(habit);
+    const editHabitId = habit ? habit.id : null;
+    const targetMemberId = memberId === 'her' ? 'her' : 'me';
+    const html = `
+      <form id="habitModalForm" class="form-stack">
+        <div class="field">
+          <label for="habTitle">Habit title</label>
+          <input id="habTitle" type="text" required placeholder="e.g. Morning walk, Read 20 mins" value="${esc(habit ? habit.title : '')}" />
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label for="habHint">When</label>
+            <select id="habHint">
+              <option value="morning" ${(habit ? habit.timeHint : 'anytime') === 'morning' ? 'selected' : ''}>Morning</option>
+              <option value="anytime" ${(habit ? habit.timeHint : 'anytime') === 'anytime' ? 'selected' : ''}>Anytime</option>
+              <option value="evening" ${(habit ? habit.timeHint : 'anytime') === 'evening' ? 'selected' : ''}>Evening</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="habReminder">Reminder time (optional)</label>
+            <input id="habReminder" type="time" value="${esc(habit ? (habit.reminderTime || '') : '')}" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="habNote">Note (optional)</label>
+          <input id="habNote" type="text" placeholder="e.g. 20 minutes after waking up" value="${esc(habit ? habit.note : '')}" />
+        </div>
+        <div class="modal-footer ${isEdit ? 'spread' : ''}">
+          ${isEdit ? `<button type="button" class="btn-danger" id="modalDelHabitBtn">Delete</button>` : ''}
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-ghost" id="modalCancelBtn">Cancel</button>
+            <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Add habit'}</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    openModal(isEdit ? 'Edit habit' : 'Add habit', html, {
+      userTagId: targetMemberId,
+      onMount: () => {
+        $('modalCancelBtn').addEventListener('click', closeModal);
+        const delBtn = $('modalDelHabitBtn');
+        if (delBtn && editHabitId) {
+          delBtn.addEventListener('click', () => {
+            closeModal();
+            deleteHabit(targetMemberId, editHabitId);
+          });
+        }
+        $('habitModalForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const title = $('habTitle').value.trim();
+          if (!title) return;
+          const timeHint = $('habHint').value;
+          const reminderTime = store.normalizeClockTime($('habReminder').value, '');
+          const note = $('habNote').value.trim();
+          const dest = store.getMember(app.state, targetMemberId);
+          const nowIso = new Date().toISOString();
+
+          if (isEdit && editHabitId) {
+            const liveHabit = (dest.habits || []).find((h) => h.id === editHabitId);
+            if (liveHabit) {
+              liveHabit.title = title;
+              liveHabit.timeHint = timeHint;
+              liveHabit.reminderTime = reminderTime;
+              liveHabit.note = note;
+              liveHabit.updatedAt = nowIso;
+            }
+          } else {
+            dest.habits.push(
+              store.normalizeHabit({
+                id: store.makeId('hab'),
+                title,
+                note,
+                timeHint,
+                reminderTime,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              })
+            );
+          }
+          queueSave();
+          closeModal();
+          renderView();
+        });
+      },
+    });
+  }
+
+  // ---- VIEW 2: WORK (with Lightweight Projects) ----
+  function getAllProjects() {
+    if (!Array.isArray(app.state.projects)) app.state.projects = [];
+    return app.state.projects;
+  }
+
+  function findProject(projectId) {
+    if (!projectId) return null;
+    return getAllProjects().find((p) => p.id === projectId) || null;
+  }
+
+  function pickNextProjectColor() {
+    const used = new Set(getAllProjects().filter((p) => p.status !== 'archived').map((p) => p.color));
+    const unused = store.PROJECT_COLORS.find((c) => !used.has(c));
+    return unused || store.PROJECT_COLORS[getAllProjects().length % store.PROJECT_COLORS.length];
+  }
+
+  function renderAssignmentPill(item) {
+    const myId = currentUserId();
+    const toId = item.assignedTo;
+    const byId = item.assignedBy;
+    const toName = memberName(toId);
+    const byName = memberName(byId);
+
+    if (byId === toId) {
+      return {
+        html: `<span class="badge badge-assign-self"><span class="avatar-2xs ${toId === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(toName))}</span><span>Self · ${esc(toName)}</span></span>`,
+        delegatedToMe: false,
+      };
     }
 
-    closeModal();
-    persistState(true);
-    render();
-  });
-
-  importFileInput.addEventListener('change', (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result));
-        state = AP.ensureAutopilotState(S.normalizeState(parsed));
-        persistState(true);
-        render();
-        showToast('Backup imported');
-      } catch {
-        showToast('Could not read JSON file');
-      }
-      importFileInput.value = '';
+    const cls = toId === myId ? 'badge-assign-delegated' : 'badge-assign-from-me';
+    return {
+      html: `<span class="badge ${cls}"><span class="avatar-2xs ${byId === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(byName))}</span><span>${esc(byName)}</span><span class="assign-arrow">→</span><span class="avatar-2xs ${toId === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(toName))}</span><span>${esc(toName)}</span></span>`,
+      delegatedToMe: toId === myId,
     };
-    reader.readAsText(file);
-  });
+  }
 
-  initApp().then(() => {
-    setInterval(pullLatestIfChanged, 15 * 1000);
-    window.addEventListener('focus', pullLatestIfChanged);
-  });
+  function statusLabel(status) {
+    if (status === 'in_progress') return 'In progress';
+    if (status === 'done') return 'Done';
+    return 'Pending';
+  }
+
+  function nextWorkStatus(status) {
+    if (status === 'pending') return 'in_progress';
+    if (status === 'in_progress') return 'done';
+    return 'pending';
+  }
+
+  function renderWorkCard(item, today, tomorrow, showProjectBadge = false) {
+    const isDone = item.status === 'done';
+    const assign = renderAssignmentPill(item);
+    const isOverdue = !isDone && Boolean(item.dueDate) && item.dueDate < today;
+    const isToday = !isDone && item.dueDate === today;
+    const isTomorrow = !isDone && item.dueDate === tomorrow;
+    const pop = app.ui.lastCheckedKey === `wrk:${item.id}`;
+    const proj = showProjectBadge && item.projectId ? findProject(item.projectId) : null;
+    const projBadge = proj
+      ? `<button type="button" class="badge badge-project" data-open-project="${esc(proj.id)}" title="Open project ${esc(proj.name)}"><span class="proj-dot color-${esc(proj.color)}"></span><span>${esc(proj.name)}</span></button>`
+      : '';
+
+    let dueBadge = '';
+    if (item.dueDate) {
+      let cls = '';
+      let label = store.formatShortDate(item.dueDate);
+      if (isOverdue) {
+        cls = 'badge-due-overdue';
+        label = `Overdue · ${store.formatShortDate(item.dueDate)}`;
+      } else if (isToday) {
+        cls = 'badge-due-today';
+        label = 'Due today';
+      } else if (isTomorrow) {
+        cls = 'badge-due-tomorrow';
+        label = 'Tomorrow';
+      }
+      dueBadge = `<span class="badge ${cls}">${ICONS.calendarXs}<span>${esc(label)}</span></span>`;
+    }
+
+    const recurLabel = item.recurrence && item.recurrence !== 'none'
+      ? `<span class="badge badge-recur" title="Repeats ${esc(item.recurrence)}">${ICONS.repeatXs}<span>${esc(item.recurrence.charAt(0).toUpperCase() + item.recurrence.slice(1))}</span></span>`
+      : '';
+
+    const nextAssignee = item.assignedTo === 'me' ? 'her' : 'me';
+    const accentCls = isDone ? '' : (isOverdue ? 'accent-overdue' : (assign.delegatedToMe ? 'accent-delegated' : ''));
+
+    return `
+      <article class="work-card ${isDone ? 'is-done' : ''} ${accentCls}">
+        <button
+          type="button"
+          class="work-check ${isDone ? 'done' : ''} ${pop && isDone ? 'just-checked' : ''}"
+          data-toggle-work="${esc(item.id)}"
+          aria-label="${isDone ? 'Mark as pending' : 'Mark as done'}"
+          title="${isDone ? 'Move back to pending' : 'Mark done'}"
+        >${isDone ? ICONS.check : ''}</button>
+        <div class="work-body">
+          <div class="work-title">${esc(item.title)}</div>
+          ${item.notes ? `<div class="work-notes">${esc(item.notes)}</div>` : ''}
+          <div class="work-meta">
+            ${projBadge}
+            ${assign.html}
+            <button
+              type="button"
+              class="badge badge-status-btn status-${esc(item.status)}"
+              data-cycle-status="${esc(item.id)}"
+              title="Click to switch status"
+            ><span class="status-dot"></span><span>${esc(statusLabel(item.status))}</span></button>
+            <span class="badge prio-${esc(item.priority)}">
+              <span class="prio-dot"></span>${esc(item.priority.charAt(0).toUpperCase() + item.priority.slice(1))}
+            </span>
+            ${dueBadge}
+            ${recurLabel}
+          </div>
+        </div>
+        <div class="work-side">
+          <button
+            type="button"
+            class="icon-btn-quiet"
+            data-reassign-work="${esc(item.id)}"
+            title="Reassign to ${esc(memberName(nextAssignee))}"
+            aria-label="Reassign to ${esc(memberName(nextAssignee))}"
+          >${ICONS.swap}</button>
+          <button
+            type="button"
+            class="icon-btn-quiet"
+            data-edit-work="${esc(item.id)}"
+            title="Edit"
+            aria-label="Edit ${esc(item.title)}"
+          >${ICONS.edit}</button>
+          <button
+            type="button"
+            class="icon-btn-quiet danger"
+            data-del-work="${esc(item.id)}"
+            title="Delete"
+            aria-label="Delete ${esc(item.title)}"
+          >${ICONS.trash}</button>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderWorkView(container) {
+    const myId = currentUserId();
+    const otherId = otherUserId();
+    if (!app.ui.quickAssignTo) app.ui.quickAssignTo = myId;
+    const assignTarget = app.ui.quickAssignTo === 'her' ? 'her' : 'me';
+    const isDelegating = assignTarget !== myId;
+
+    const today = todayKey();
+    const tomorrow = store.shiftDateKey(today, 1);
+
+    const allProjects = getAllProjects();
+    const activeProjects = allProjects.filter((p) => p.status !== 'archived');
+    const archivedProjects = allProjects.filter((p) => p.status === 'archived');
+    const hasAnyProjects = allProjects.length > 0;
+
+    let selectedProject = null;
+    if (app.ui.workProject !== 'all' && app.ui.workProject !== 'standalone') {
+      selectedProject = findProject(app.ui.workProject);
+      if (!selectedProject) app.ui.workProject = 'all';
+    }
+
+    const allItems = Array.isArray(app.state.workItems) ? app.state.workItems : [];
+    const scopedItems = allItems.filter((item) => {
+      if (selectedProject) return item.projectId === selectedProject.id;
+      if (app.ui.workProject === 'standalone') return !item.projectId;
+      return true;
+    });
+
+    const counts = store.getWorkCounts({ workItems: scopedItems }, myId);
+    const globalCounts = store.getWorkCounts(app.state, myId);
+    const standaloneActive = allItems.filter((w) => !w.projectId && w.status !== 'done').length;
+    const hasStandalone = allItems.some((w) => !w.projectId);
+
+    const searchNeedle = String(app.ui.workSearch || '').trim().toLowerCase();
+    const filtered = scopedItems.filter((item) => {
+      if (app.ui.workStatus === 'pending' && item.status === 'done') return false;
+      if (app.ui.workStatus === 'done' && item.status !== 'done') return false;
+
+      if (app.ui.workOwner === 'mine' && item.assignedTo !== myId) return false;
+      if (app.ui.workOwner === 'assigned_to_me' && !(item.assignedTo === myId && item.assignedBy === otherId)) return false;
+      if (app.ui.workOwner === 'assigned_by_me' && !(item.assignedBy === myId && item.assignedTo === otherId)) return false;
+      if (app.ui.workOwner === 'partner' && item.assignedTo !== otherId) return false;
+
+      if (searchNeedle) {
+        const hay = `${item.title || ''} ${item.notes || ''}`.toLowerCase();
+        if (!hay.includes(searchNeedle)) return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      if (a.status === 'done' && b.status === 'done') {
+        return String(b.completedAt || '').localeCompare(String(a.completedAt || ''));
+      }
+      const sa = STATUS_ORDER[a.status] ?? 1;
+      const sb = STATUS_ORDER[b.status] ?? 1;
+      if (sa !== sb) return sa - sb;
+
+      const da = a.dueDate || '9999-12-31';
+      const db = b.dueDate || '9999-12-31';
+      if (da !== db) return da.localeCompare(db);
+
+      const pa = PRIORITY_ORDER[a.priority] ?? 1;
+      const pb = PRIORITY_ORDER[b.priority] ?? 1;
+      if (pa !== pb) return pa - pb;
+
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+
+    const projectRailHtml = hasAnyProjects
+      ? `
+        <div class="project-rail-row">
+          <div class="project-rail" role="tablist" aria-label="Projects">
+            <button type="button" class="proj-pill ${app.ui.workProject === 'all' ? 'active' : ''}" data-select-project="all">
+              <span>All</span>
+              <span class="proj-pill-count">${globalCounts.active}</span>
+            </button>
+            ${activeProjects
+              .map((p) => {
+                const st = store.getProjectStats(app.state, p.id);
+                const indicator = st.total > 0 && st.active === 0
+                  ? `<span class="proj-pill-check" title="All done">${ICONS.checkSm}</span>`
+                  : `<span class="proj-pill-count">${st.active}</span>`;
+                return `
+                  <button type="button" class="proj-pill ${app.ui.workProject === p.id ? 'active' : ''}" data-select-project="${esc(p.id)}">
+                    <span class="proj-dot color-${esc(p.color)}"></span>
+                    <span>${esc(p.name)}</span>
+                    ${indicator}
+                  </button>
+                `;
+              })
+              .join('')}
+            ${hasStandalone ? `
+              <button type="button" class="proj-pill ${app.ui.workProject === 'standalone' ? 'active' : ''}" data-select-project="standalone">
+                <span>Standalone</span>
+                <span class="proj-pill-count">${standaloneActive}</span>
+              </button>
+            ` : ''}
+            <button type="button" class="proj-add-pill" id="addProjectRailBtn">${ICONS.plus}<span>Project</span></button>
+          </div>
+          ${archivedProjects.length > 0 ? `
+            <button type="button" class="proj-archived-link" id="openArchivedProjectsBtn">
+              ${ICONS.archive}<span>Archived (${archivedProjects.length})</span>
+            </button>
+          ` : ''}
+        </div>
+      `
+      : '';
+
+    let topCardHtml;
+    if (selectedProject) {
+      const pStats = store.getProjectStats(app.state, selectedProject.id);
+      const isArchived = selectedProject.status === 'archived';
+      const allDoneBanner = !isArchived && pStats.total > 0 && pStats.active === 0
+        ? `
+          <div class="project-complete-banner">
+            <span>All ${pStats.total} ${pStats.total === 1 ? 'task' : 'tasks'} done in ${esc(selectedProject.name)}!</span>
+            <button type="button" class="btn-secondary btn-sm" id="archiveCompleteProjectBtn">Archive project</button>
+          </div>
+        `
+        : '';
+
+      topCardHtml = `
+        <section class="project-focus-card">
+          <div class="project-focus-top">
+            <div class="project-focus-left">
+              <div class="project-focus-title-row">
+                <span class="proj-dot color-${esc(selectedProject.color)}"></span>
+                <h2 class="project-focus-name">${esc(selectedProject.name)}</h2>
+                ${isArchived ? `<span class="badge">Archived</span>` : ''}
+              </div>
+              ${selectedProject.notes ? `<p class="project-focus-note">${esc(selectedProject.notes)}</p>` : ''}
+            </div>
+            <div class="project-focus-actions">
+              <button type="button" class="icon-btn-quiet" id="editProjectBtn" title="Edit project" aria-label="Edit project">${ICONS.edit}</button>
+              <button type="button" class="icon-btn-quiet" id="toggleArchiveProjectBtn" title="${isArchived ? 'Restore project' : 'Archive project'}" aria-label="${isArchived ? 'Restore project' : 'Archive project'}">${isArchived ? ICONS.restore : ICONS.archive}</button>
+              <button type="button" class="icon-btn-quiet danger" id="deleteProjectBtn" title="Delete project" aria-label="Delete project">${ICONS.trash}</button>
+            </div>
+          </div>
+          <div class="project-focus-progress">
+            <div class="project-progress-track">
+              <div class="project-progress-fill color-${esc(selectedProject.color)}" style="width:${pStats.pct}%"></div>
+            </div>
+            <span class="project-progress-meta">${pStats.done} of ${pStats.total} done · ${pStats.pct}%</span>
+          </div>
+          ${allDoneBanner}
+        </section>
+      `;
+    } else {
+      topCardHtml = `
+        <div class="work-kpi-grid">
+          <button type="button" class="kpi-card ${app.ui.workStatus === 'pending' && app.ui.workOwner === 'all' ? 'active' : ''}" data-kpi="pending">
+            <div class="kpi-head"><span class="kpi-label">Pending</span><span class="kpi-dot amber"></span></div>
+            <div class="kpi-value">${counts.pending}</div>
+          </button>
+          <button type="button" class="kpi-card" data-kpi="in_progress">
+            <div class="kpi-head"><span class="kpi-label">In Progress</span><span class="kpi-dot me"></span></div>
+            <div class="kpi-value">${counts.inProgress}</div>
+          </button>
+          <button type="button" class="kpi-card ${app.ui.workOwner === 'assigned_to_me' ? 'active' : ''}" data-kpi="assigned_to_me">
+            <div class="kpi-head"><span class="kpi-label">Assigned to me</span><span class="kpi-dot her"></span></div>
+            <div class="kpi-value">${counts.assignedToMe}</div>
+          </button>
+          <button type="button" class="kpi-card ${app.ui.workStatus === 'done' ? 'active' : ''}" data-kpi="done">
+            <div class="kpi-head"><span class="kpi-label">Done</span><span class="kpi-dot mint"></span></div>
+            <div class="kpi-value">${counts.done}</div>
+          </button>
+        </div>
+      `;
+    }
+
+    const quickPlaceholder = selectedProject
+      ? (isDelegating
+          ? `Assign task in ${selectedProject.name} to ${memberName(otherId)}…`
+          : `Add task to ${selectedProject.name}… (press Enter)`)
+      : (isDelegating
+          ? `Assign a task to ${memberName(otherId)}…`
+          : 'Add a task for yourself… (press Enter)');
+
+    const quickAddHtml = `
+      <form class="quick-add-bar" id="quickWorkForm">
+        <span class="quick-add-icon">${ICONS.plusMuted}</span>
+        <input type="text" id="quickWorkTitle" placeholder="${esc(quickPlaceholder)}" required />
+        <div class="quick-assign-group" role="group" aria-label="Assign task to">
+          <button type="button" class="quick-assign-btn ${assignTarget === myId ? 'active' : ''}" data-quick-assign="${myId}">
+            <span class="avatar-2xs ${myId === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(memberName(myId)))}</span>
+            <span>Me</span>
+          </button>
+          <button type="button" class="quick-assign-btn ${assignTarget === otherId ? 'active is-her' : ''}" data-quick-assign="${otherId}">
+            <span class="avatar-2xs ${otherId === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(memberName(otherId)))}</span>
+            <span>→ ${esc(memberName(otherId))}</span>
+          </button>
+        </div>
+        <select id="quickWorkPriority" aria-label="Priority">
+          <option value="low">Low</option>
+          <option value="medium" selected>Medium</option>
+          <option value="high">High</option>
+        </select>
+        <input type="date" id="quickWorkDue" aria-label="Due date" />
+        <button type="submit" class="btn-primary ${isDelegating ? 'btn-assign' : ''}">${isDelegating ? 'Assign' : 'Add'}</button>
+      </form>
+    `;
+
+    const filterHtml = `
+      <div class="filter-bar">
+        <div class="segmented" role="group" aria-label="Work status filter">
+          <button type="button" class="seg-btn ${app.ui.workStatus === 'pending' ? 'active' : ''}" data-work-status="pending">Active (${counts.active})</button>
+          <button type="button" class="seg-btn ${app.ui.workStatus === 'done' ? 'active' : ''}" data-work-status="done">Done (${counts.done})</button>
+          <button type="button" class="seg-btn ${app.ui.workStatus === 'all' ? 'active' : ''}" data-work-status="all">All (${counts.total})</button>
+        </div>
+        <div class="pill-row" role="group" aria-label="Ownership filter">
+          <button type="button" class="filter-pill ${app.ui.workOwner === 'all' ? 'active' : ''}" data-work-owner="all">All</button>
+          <button type="button" class="filter-pill ${app.ui.workOwner === 'mine' ? 'active' : ''}" data-work-owner="mine">My work</button>
+          <button type="button" class="filter-pill ${app.ui.workOwner === 'assigned_to_me' ? 'active' : ''}" data-work-owner="assigned_to_me">Assigned to me</button>
+          <button type="button" class="filter-pill ${app.ui.workOwner === 'assigned_by_me' ? 'active' : ''}" data-work-owner="assigned_by_me">Assigned by me</button>
+          <button type="button" class="filter-pill ${app.ui.workOwner === 'partner' ? 'active' : ''}" data-work-owner="partner">${esc(memberName(otherId))}'s work</button>
+        </div>
+        <div class="search-box">
+          <span class="search-box-icon">${ICONS.searchXs}</span>
+          <input type="search" id="workSearchInput" placeholder="Search tasks…" value="${esc(app.ui.workSearch)}" aria-label="Search work tasks" />
+          ${app.ui.workSearch ? `<button type="button" class="search-box-clear" id="clearWorkSearch" aria-label="Clear search">${ICONS.closeXs}</button>` : ''}
+        </div>
+      </div>
+    `;
+
+    const showProjBadge = app.ui.workProject === 'all';
+    let listHtml;
+    if (filtered.length === 0) {
+      let emptyTitle;
+      let emptyDesc;
+      if (selectedProject && scopedItems.length === 0) {
+        emptyTitle = `No tasks in ${selectedProject.name} yet`;
+        emptyDesc = 'Type a task in the bar above and press Enter — every task you add here stays grouped under this project.';
+      } else if (allItems.length === 0) {
+        emptyTitle = 'No work items yet';
+        emptyDesc = `Track pending and done tasks, organize them into projects, or assign work directly to ${memberName(otherId)}.`;
+      } else {
+        emptyTitle = 'Nothing matches this filter';
+        emptyDesc = 'Switch filters above or add a new task.';
+      }
+      listHtml = `
+        <div class="empty-state">
+          <div class="empty-icon">${ICONS.workEmpty}</div>
+          <h2 class="empty-title">${esc(emptyTitle)}</h2>
+          <p class="empty-desc">${esc(emptyDesc)}</p>
+          <button type="button" class="btn-primary" id="emptyAddWorkBtn">${ICONS.plus} ${selectedProject ? `Add task to ${esc(selectedProject.name)}` : 'Add work'}</button>
+        </div>
+      `;
+    } else if (app.ui.workStatus === 'all') {
+      const activeItems = filtered.filter((i) => i.status !== 'done');
+      const doneItems = filtered.filter((i) => i.status === 'done');
+      listHtml = `
+        ${activeItems.length ? `<div class="work-list">${activeItems.map((i) => renderWorkCard(i, today, tomorrow, showProjBadge)).join('')}</div>` : ''}
+        ${doneItems.length ? `<div class="work-section-label">Completed (${doneItems.length})</div><div class="work-list">${doneItems.map((i) => renderWorkCard(i, today, tomorrow, showProjBadge)).join('')}</div>` : ''}
+      `;
+    } else {
+      listHtml = `<div class="work-list">${filtered.map((i) => renderWorkCard(i, today, tomorrow, showProjBadge)).join('')}</div>`;
+    }
+
+    container.innerHTML = `
+      <div class="page-head">
+        <div>
+          <div class="page-eyebrow">Two-way workspace</div>
+          <h1 class="page-title">Work</h1>
+          <p class="page-subtitle">Manage pending &amp; done tasks, and hand off work between ${esc(memberName('me'))} and ${esc(memberName('her'))}</p>
+        </div>
+        ${!hasAnyProjects ? `
+          <div class="head-controls">
+            <button type="button" class="proj-add-pill" id="addProjectHeadBtn">${ICONS.plus}<span>Project</span></button>
+          </div>
+        ` : ''}
+      </div>
+      ${projectRailHtml}
+      ${topCardHtml}
+      ${quickAddHtml}
+      ${filterHtml}
+      ${listHtml}
+    `;
+    upgradeSelects(container);
+    upgradeDateInputs(container);
+
+    const addProjHead = $('addProjectHeadBtn');
+    if (addProjHead) addProjHead.addEventListener('click', () => openProjectModal());
+    const addProjRail = $('addProjectRailBtn');
+    if (addProjRail) addProjRail.addEventListener('click', () => openProjectModal());
+    const openArchBtn = $('openArchivedProjectsBtn');
+    if (openArchBtn) openArchBtn.addEventListener('click', () => openArchivedProjectsModal());
+
+    container.querySelectorAll('[data-select-project]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextProj = btn.dataset.selectProject;
+        if (nextProj !== app.ui.workProject) {
+          app.ui.workProject = nextProj;
+          if (nextProj !== 'all') app.ui.workOwner = 'all';
+        }
+        renderWorkView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-open-project]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        app.ui.workProject = btn.dataset.openProject;
+        app.ui.workOwner = 'all';
+        renderWorkView(container);
+      });
+    });
+
+    if (selectedProject) {
+      const editProjBtn = $('editProjectBtn');
+      if (editProjBtn) editProjBtn.addEventListener('click', () => openProjectModal(selectedProject));
+      const toggleArchBtn = $('toggleArchiveProjectBtn');
+      if (toggleArchBtn) toggleArchBtn.addEventListener('click', () => toggleArchiveProject(selectedProject));
+      const archDoneBtn = $('archiveCompleteProjectBtn');
+      if (archDoneBtn) archDoneBtn.addEventListener('click', () => toggleArchiveProject(selectedProject));
+      const delProjBtn = $('deleteProjectBtn');
+      if (delProjBtn) delProjBtn.addEventListener('click', () => deleteProjectFlow(selectedProject));
+    }
+
+    container.querySelectorAll('[data-kpi]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.kpi;
+        if (k === 'pending' || k === 'in_progress') {
+          app.ui.workStatus = 'pending';
+          app.ui.workOwner = 'all';
+        } else if (k === 'assigned_to_me') {
+          app.ui.workStatus = 'pending';
+          app.ui.workOwner = app.ui.workOwner === 'assigned_to_me' ? 'all' : 'assigned_to_me';
+        } else if (k === 'done') {
+          app.ui.workStatus = 'done';
+          app.ui.workOwner = 'all';
+        }
+        renderWorkView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-quick-assign]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const draftTitle = $('quickWorkTitle') ? $('quickWorkTitle').value : '';
+        const draftPrio = $('quickWorkPriority') ? $('quickWorkPriority').value : 'medium';
+        const draftDue = $('quickWorkDue') ? $('quickWorkDue').value : '';
+        app.ui.quickAssignTo = btn.dataset.quickAssign === 'her' ? 'her' : 'me';
+        renderWorkView(container);
+        if ($('quickWorkTitle')) {
+          $('quickWorkTitle').value = draftTitle;
+          $('quickWorkTitle').focus();
+        }
+        if ($('quickWorkPriority')) {
+          $('quickWorkPriority').value = draftPrio;
+          if ($('quickWorkPriority')._syncCSelect) $('quickWorkPriority')._syncCSelect();
+        }
+        if ($('quickWorkDue')) {
+          $('quickWorkDue').value = draftDue;
+          if ($('quickWorkDue')._syncCDate) $('quickWorkDue')._syncCDate();
+        }
+      });
+    });
+
+    const qForm = $('quickWorkForm');
+    if (qForm) {
+      qForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = $('quickWorkTitle').value.trim();
+        if (!title) return;
+        const assignedTo = app.ui.quickAssignTo === 'her' ? 'her' : 'me';
+        const priority = $('quickWorkPriority').value;
+        const dueDate = $('quickWorkDue').value;
+        const item = store.normalizeWorkItem({
+          id: store.makeId('wrk'),
+          title,
+          notes: '',
+          projectId: selectedProject ? selectedProject.id : null,
+          assignedTo,
+          assignedBy: myId,
+          priority,
+          dueDate,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+          completedAt: null,
+        });
+        app.state.workItems.unshift(item);
+        queueSave();
+        renderChrome();
+        renderWorkView(container);
+        if (assignedTo !== myId) {
+          showToast(`Assigned to ${memberName(assignedTo)}`);
+        }
+        const nextInput = $('quickWorkTitle');
+        if (nextInput) nextInput.focus();
+      });
+    }
+
+    const emptyAdd = $('emptyAddWorkBtn');
+    if (emptyAdd) emptyAdd.addEventListener('click', () => openWorkModal());
+
+    container.querySelectorAll('[data-work-status]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        app.ui.workStatus = btn.dataset.workStatus;
+        renderWorkView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-work-owner]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        app.ui.workOwner = btn.dataset.workOwner;
+        renderWorkView(container);
+      });
+    });
+
+    const workSearchEl = $('workSearchInput');
+    if (workSearchEl) {
+      workSearchEl.addEventListener('input', (e) => {
+        const pos = e.target.selectionStart;
+        app.ui.workSearch = e.target.value;
+        renderWorkView(container);
+        const re = $('workSearchInput');
+        if (re) {
+          re.focus();
+          if (typeof pos === 'number') re.setSelectionRange(pos, pos);
+        }
+      });
+    }
+    const clearWorkSearchBtn = $('clearWorkSearch');
+    if (clearWorkSearchBtn) {
+      clearWorkSearchBtn.addEventListener('click', () => {
+        app.ui.workSearch = '';
+        renderWorkView(container);
+      });
+    }
+
+    container.querySelectorAll('[data-toggle-work]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = app.state.workItems.find((w) => w.id === btn.dataset.toggleWork);
+        if (!item) return;
+        const nowIso = new Date().toISOString();
+        let spawnedNext = null;
+        if (item.status === 'done') {
+          item.status = 'pending';
+          item.completedAt = null;
+          item.updatedAt = nowIso;
+        } else {
+          item.status = 'done';
+          item.completedAt = nowIso;
+          item.updatedAt = nowIso;
+          markPop(`wrk:${item.id}`);
+          if (item.recurrence && item.recurrence !== 'none') {
+            spawnedNext = store.createNextRecurringWorkItem(item, today);
+            if (spawnedNext) app.state.workItems.unshift(spawnedNext);
+          }
+        }
+        queueSave();
+        renderChrome();
+        renderWorkView(container);
+        if (spawnedNext) {
+          showToast(`Scheduled next ${item.recurrence} task for ${store.formatShortDate(spawnedNext.dueDate)}`);
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-cycle-status]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = app.state.workItems.find((w) => w.id === btn.dataset.cycleStatus);
+        if (!item) return;
+        const nowIso = new Date().toISOString();
+        const wasDone = item.status === 'done';
+        item.status = nextWorkStatus(item.status);
+        item.completedAt = item.status === 'done' ? nowIso : null;
+        item.updatedAt = nowIso;
+        let spawnedNext = null;
+        if (item.status === 'done') {
+          markPop(`wrk:${item.id}`);
+          if (!wasDone && item.recurrence && item.recurrence !== 'none') {
+            spawnedNext = store.createNextRecurringWorkItem(item, today);
+            if (spawnedNext) app.state.workItems.unshift(spawnedNext);
+          }
+        }
+        queueSave();
+        renderChrome();
+        renderWorkView(container);
+        if (spawnedNext) {
+          showToast(`Scheduled next ${item.recurrence} task for ${store.formatShortDate(spawnedNext.dueDate)}`);
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-reassign-work]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = app.state.workItems.find((w) => w.id === btn.dataset.reassignWork);
+        if (!item) return;
+        const nextTo = item.assignedTo === 'me' ? 'her' : 'me';
+        item.assignedTo = nextTo;
+        item.assignedBy = myId;
+        item.updatedAt = new Date().toISOString();
+        queueSave();
+        renderChrome();
+        renderWorkView(container);
+        showToast(`Reassigned to ${memberName(nextTo)}`);
+      });
+    });
+
+    container.querySelectorAll('[data-edit-work]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = app.state.workItems.find((w) => w.id === btn.dataset.editWork);
+        if (item) openWorkModal(item);
+      });
+    });
+
+    container.querySelectorAll('[data-del-work]').forEach((btn) => {
+      btn.addEventListener('click', () => deleteWorkItem(btn.dataset.delWork));
+    });
+  }
+
+  function deleteWorkItem(id) {
+    const idx = app.state.workItems.findIndex((w) => w.id === id);
+    if (idx < 0) return;
+    const removed = app.state.workItems.splice(idx, 1)[0];
+    store.recordTombstone(app.state, id);
+    queueSave();
+    renderChrome();
+    renderView();
+    showToast(`Deleted "${removed.title}"`, {
+      onUndo: () => {
+        const prevDeadAt = store.clearTombstone(app.state, id);
+        if (!app.state.workItems.some((w) => w.id === removed.id)) {
+          removed.updatedAt = store.nextUndoTimestamp(prevDeadAt);
+          app.state.workItems.splice(Math.min(idx, app.state.workItems.length), 0, removed);
+        }
+        queueSave();
+        renderChrome();
+        renderView();
+      },
+    });
+  }
+
+  function openProjectModal(project = null) {
+    const isEdit = Boolean(project);
+    const editProjectId = project ? project.id : null;
+    let pickedColor = project ? project.color : pickNextProjectColor();
+
+    const html = `
+      <form id="projectModalForm" class="form-stack">
+        <div class="field">
+          <label for="prjName">Project name</label>
+          <input id="prjName" type="text" required placeholder="e.g. Goa Trip, Portfolio Redesign" value="${esc(project ? project.name : '')}" />
+        </div>
+        <div class="field">
+          <label>Color</label>
+          <div class="color-swatch-row" id="prjColorRow" role="radiogroup" aria-label="Project color">
+            ${store.PROJECT_COLORS
+              .map(
+                (c) => `
+                  <button type="button" class="color-swatch ${c === pickedColor ? 'is-selected' : ''}" data-color="${c}" aria-label="${c}" aria-checked="${c === pickedColor ? 'true' : 'false'}">
+                    <span class="proj-dot color-${c}"></span>
+                  </button>
+                `
+              )
+              .join('')}
+          </div>
+        </div>
+        <div class="field">
+          <label for="prjNotes">Short note (optional)</label>
+          <input id="prjNotes" type="text" placeholder="Goal, deadline, or context in one line" value="${esc(project ? project.notes : '')}" />
+        </div>
+        <div class="modal-footer ${isEdit ? 'spread' : ''}">
+          ${isEdit ? `<button type="button" class="btn-danger" id="modalDelProjBtn">Delete</button>` : ''}
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-ghost" id="modalCancelBtn">Cancel</button>
+            <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Create project'}</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    openModal(isEdit ? 'Edit project' : 'New project', html, {
+      onMount: () => {
+        $('modalCancelBtn').addEventListener('click', closeModal);
+        const delBtn = $('modalDelProjBtn');
+        if (delBtn && project) {
+          delBtn.addEventListener('click', () => {
+            closeModal();
+            deleteProjectFlow(project);
+          });
+        }
+        $('prjColorRow').querySelectorAll('[data-color]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            pickedColor = btn.dataset.color;
+            $('prjColorRow').querySelectorAll('[data-color]').forEach((b) => {
+              const sel = b.dataset.color === pickedColor;
+              b.classList.toggle('is-selected', sel);
+              b.setAttribute('aria-checked', sel ? 'true' : 'false');
+            });
+          });
+        });
+        $('projectModalForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const name = $('prjName').value.trim();
+          if (!name) return;
+          const notes = $('prjNotes').value.trim();
+
+          if (isEdit && editProjectId) {
+            const liveProj = findProject(editProjectId);
+            if (liveProj) {
+              liveProj.name = name;
+              liveProj.color = pickedColor;
+              liveProj.notes = notes;
+              liveProj.updatedAt = new Date().toISOString();
+            }
+            queueSave();
+            closeModal();
+            renderView();
+            showToast(`Updated "${name}"`);
+          } else {
+            const nowIso = new Date().toISOString();
+            const created = store.normalizeProject({
+              id: store.makeId('prj'),
+              name,
+              color: pickedColor,
+              notes,
+              status: 'active',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              archivedAt: null,
+            });
+            getAllProjects().push(created);
+            app.ui.workProject = created.id;
+            app.ui.workOwner = 'all';
+            app.ui.workStatus = 'pending';
+            queueSave();
+            closeModal();
+            renderView();
+            showToast(`Created project "${name}"`);
+            const qInp = $('quickWorkTitle');
+            if (qInp) qInp.focus();
+          }
+        });
+      },
+    });
+  }
+
+  function toggleArchiveProject(project) {
+    if (!project) return;
+    const projectId = project.id;
+    const archiving = project.status !== 'archived';
+    const nowIso = new Date().toISOString();
+    project.status = archiving ? 'archived' : 'active';
+    project.archivedAt = archiving ? nowIso : null;
+    project.updatedAt = nowIso;
+    if (archiving && app.ui.workProject === projectId) {
+      app.ui.workProject = 'all';
+    }
+    queueSave();
+    renderView();
+    showToast(archiving ? `Archived "${project.name}"` : `Restored "${project.name}"`, {
+      onUndo: () => {
+        const liveProj = findProject(projectId);
+        if (!liveProj) return;
+        const undoIso = new Date().toISOString();
+        liveProj.status = archiving ? 'active' : 'archived';
+        liveProj.archivedAt = archiving ? null : undoIso;
+        liveProj.updatedAt = undoIso;
+        if (archiving) app.ui.workProject = projectId;
+        queueSave();
+        renderView();
+      },
+    });
+  }
+
+  function deleteProjectFlow(project) {
+    if (!project) return;
+    const attached = (app.state.workItems || []).filter((w) => w.projectId === project.id);
+
+    const removeProjectOnly = (withUndo = false) => {
+      const idx = getAllProjects().findIndex((p) => p.id === project.id);
+      if (idx < 0) return;
+      const removed = getAllProjects().splice(idx, 1)[0];
+      store.recordTombstone(app.state, removed.id);
+      const detachedIds = [];
+      const nowIso = new Date().toISOString();
+      for (const w of app.state.workItems || []) {
+        if (w.projectId === removed.id) {
+          w.projectId = null;
+          w.updatedAt = nowIso;
+          detachedIds.push(w.id);
+        }
+      }
+      if (app.ui.workProject === removed.id) app.ui.workProject = 'all';
+      queueSave();
+      renderChrome();
+      renderView();
+      showToast(
+        detachedIds.length ? `Deleted "${removed.name}" — kept ${detachedIds.length} ${detachedIds.length === 1 ? 'task' : 'tasks'}` : `Deleted "${removed.name}"`,
+        withUndo
+          ? {
+              onUndo: () => {
+                const prevDeadAt = store.clearTombstone(app.state, removed.id);
+                const undoIso = store.nextUndoTimestamp(prevDeadAt);
+                if (!getAllProjects().some((p) => p.id === removed.id)) {
+                  removed.updatedAt = undoIso;
+                  getAllProjects().splice(Math.min(idx, getAllProjects().length), 0, removed);
+                }
+                for (const w of app.state.workItems || []) {
+                  if (detachedIds.includes(w.id)) {
+                    w.projectId = removed.id;
+                    w.updatedAt = undoIso;
+                  }
+                }
+                app.ui.workProject = removed.id;
+                queueSave();
+                renderChrome();
+                renderView();
+              },
+            }
+          : {}
+      );
+    };
+
+    if (attached.length === 0) {
+      removeProjectOnly(true);
+      return;
+    }
+
+    const countLabel = `${attached.length} ${attached.length === 1 ? 'task' : 'tasks'}`;
+    const html = `
+      <div class="form-stack">
+        <p style="margin:0; color:var(--text-2); font-size:13.5px; line-height:1.5;">
+          <strong>${esc(project.name)}</strong> currently has <strong>${countLabel}</strong>. Choose whether to keep those tasks as standalone items or delete them too.
+        </p>
+        <div class="modal-footer spread">
+          <button type="button" class="btn-danger" id="delProjAndTasksBtn">Delete project &amp; ${countLabel}</button>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-ghost" id="modalCancelBtn">Cancel</button>
+            <button type="button" class="btn-primary" id="delProjKeepTasksBtn">Delete project, keep tasks</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    openModal('Delete project', html, {
+      autoFocus: false,
+      onMount: () => {
+        $('modalCancelBtn').addEventListener('click', closeModal);
+        $('delProjKeepTasksBtn').addEventListener('click', () => {
+          closeModal();
+          removeProjectOnly(true);
+        });
+        $('delProjAndTasksBtn').addEventListener('click', () => {
+          closeModal();
+          const idx = getAllProjects().findIndex((p) => p.id === project.id);
+          if (idx < 0) return;
+          const removedProj = getAllProjects().splice(idx, 1)[0];
+          store.recordTombstone(app.state, removedProj.id);
+          const removedTasks = [];
+          app.state.workItems = (app.state.workItems || []).filter((w) => {
+            if (w.projectId === removedProj.id) {
+              removedTasks.push(w);
+              store.recordTombstone(app.state, w.id);
+              return false;
+            }
+            return true;
+          });
+          if (app.ui.workProject === removedProj.id) app.ui.workProject = 'all';
+          queueSave();
+          renderChrome();
+          renderView();
+          showToast(`Deleted "${removedProj.name}" & ${countLabel}`, {
+            onUndo: () => {
+              const prevProjDeadAt = store.clearTombstone(app.state, removedProj.id);
+              const projUndoIso = store.nextUndoTimestamp(prevProjDeadAt);
+              if (!getAllProjects().some((p) => p.id === removedProj.id)) {
+                removedProj.updatedAt = projUndoIso;
+                getAllProjects().splice(Math.min(idx, getAllProjects().length), 0, removedProj);
+              }
+              const existingIds = new Set((app.state.workItems || []).map((w) => w.id));
+              const toRestore = [];
+              for (const t of removedTasks) {
+                const prevTaskDeadAt = store.clearTombstone(app.state, t.id);
+                if (!existingIds.has(t.id)) {
+                  t.updatedAt = store.nextUndoTimestamp(prevTaskDeadAt);
+                  toRestore.push(t);
+                }
+              }
+              app.state.workItems = [...toRestore, ...(app.state.workItems || [])];
+              app.ui.workProject = removedProj.id;
+              queueSave();
+              renderChrome();
+              renderView();
+            },
+          });
+        });
+      },
+    });
+  }
+
+  function openArchivedProjectsModal() {
+    const archived = getAllProjects().filter((p) => p.status === 'archived');
+    const html = archived.length
+      ? `
+        <div class="archived-proj-list">
+          ${archived
+            .map((p) => {
+              const st = store.getProjectStats(app.state, p.id);
+              return `
+                <div class="archived-proj-row">
+                  <div class="archived-proj-info">
+                    <span class="proj-dot color-${esc(p.color)}"></span>
+                    <div style="min-width:0;">
+                      <div class="archived-proj-name">${esc(p.name)}</div>
+                      <div class="archived-proj-meta">${st.done} of ${st.total} tasks done</div>
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-shrink:0;">
+                    <button type="button" class="btn-ghost btn-sm" data-arch-open="${esc(p.id)}">Open</button>
+                    <button type="button" class="btn-secondary btn-sm" data-arch-restore="${esc(p.id)}">Restore</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      : '<p style="margin:0; color:var(--text-2);">No archived projects.</p>';
+
+    openModal('Archived projects', html, {
+      autoFocus: false,
+      onMount: (bodyEl) => {
+        bodyEl.querySelectorAll('[data-arch-open]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            app.ui.workProject = btn.dataset.archOpen;
+            app.ui.workOwner = 'all';
+            app.ui.workStatus = 'all';
+            closeModal();
+            renderView();
+          });
+        });
+        bodyEl.querySelectorAll('[data-arch-restore]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const p = findProject(btn.dataset.archRestore);
+            if (!p) return;
+            p.status = 'active';
+            p.archivedAt = null;
+            p.updatedAt = new Date().toISOString();
+            app.ui.workProject = p.id;
+            queueSave();
+            closeModal();
+            renderView();
+            showToast(`Restored "${p.name}"`);
+          });
+        });
+      },
+    });
+  }
+
+  function openWorkModal(item = null) {
+    const isEdit = Boolean(item);
+    const editWorkId = item ? item.id : null;
+    const myId = currentUserId();
+    const assignedTo = item ? item.assignedTo : (app.ui.quickAssignTo || myId);
+    const status = item ? item.status : 'pending';
+    const priority = item ? item.priority : 'medium';
+    const recurrence = item ? (item.recurrence || 'none') : 'none';
+    const activeProjects = getAllProjects().filter((p) => p.status !== 'archived');
+    const currentSelectedProj = app.ui.workProject !== 'all' && app.ui.workProject !== 'standalone'
+      ? findProject(app.ui.workProject)
+      : null;
+    const selectedProjId = item ? (item.projectId || '') : (currentSelectedProj ? currentSelectedProj.id : '');
+    const modalProjects = [...activeProjects];
+    if (selectedProjId && !modalProjects.some((p) => p.id === selectedProjId)) {
+      const existing = findProject(selectedProjId);
+      if (existing) modalProjects.push(existing);
+    }
+
+    const html = `
+      <form id="workModalForm" class="form-stack">
+        <div class="field">
+          <label for="wrkTitle">Task title</label>
+          <input id="wrkTitle" type="text" required placeholder="What needs to be done?" value="${esc(item ? item.title : '')}" />
+        </div>
+        <div class="field">
+          <label for="wrkNotes">Notes (optional)</label>
+          <textarea id="wrkNotes" placeholder="Links, details, or context...">${esc(item ? item.notes : '')}</textarea>
+        </div>
+        ${modalProjects.length > 0 ? `
+          <div class="field">
+            <label for="wrkProject">Project</label>
+            <select id="wrkProject">
+              <option value="" ${!selectedProjId ? 'selected' : ''}>None (standalone)</option>
+              ${modalProjects.map((p) => `<option value="${esc(p.id)}" ${selectedProjId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            </select>
+          </div>
+        ` : ''}
+        <div class="form-row-2">
+          <div class="field">
+            <label for="wrkAssignTo">Assign to</label>
+            <select id="wrkAssignTo">
+              <option value="me" ${assignedTo === 'me' ? 'selected' : ''}>${esc(memberName('me'))}${myId === 'me' ? ' (me)' : ''}</option>
+              <option value="her" ${assignedTo === 'her' ? 'selected' : ''}>${esc(memberName('her'))}${myId === 'her' ? ' (me)' : ''}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="wrkPriority">Priority</label>
+            <select id="wrkPriority">
+              <option value="low" ${priority === 'low' ? 'selected' : ''}>Low</option>
+              <option value="medium" ${priority === 'medium' ? 'selected' : ''}>Medium</option>
+              <option value="high" ${priority === 'high' ? 'selected' : ''}>High</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label for="wrkStatus">Status</label>
+            <select id="wrkStatus">
+              <option value="pending" ${status === 'pending' ? 'selected' : ''}>Pending</option>
+              <option value="in_progress" ${status === 'in_progress' ? 'selected' : ''}>In progress</option>
+              <option value="done" ${status === 'done' ? 'selected' : ''}>Done</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="wrkDue">Due date (optional)</label>
+            <input id="wrkDue" type="date" value="${esc(item ? item.dueDate : '')}" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="wrkRecur">Repeat</label>
+          <select id="wrkRecur">
+            <option value="none" ${recurrence === 'none' ? 'selected' : ''}>Does not repeat</option>
+            <option value="daily" ${recurrence === 'daily' ? 'selected' : ''}>Daily</option>
+            <option value="weekly" ${recurrence === 'weekly' ? 'selected' : ''}>Weekly</option>
+            <option value="monthly" ${recurrence === 'monthly' ? 'selected' : ''}>Monthly</option>
+          </select>
+        </div>
+        <div class="modal-footer ${isEdit ? 'spread' : ''}">
+          ${isEdit ? `<button type="button" class="btn-danger" id="modalDelWorkBtn">Delete</button>` : ''}
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-ghost" id="modalCancelBtn">Cancel</button>
+            <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Add task'}</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    openModal(isEdit ? 'Edit work' : 'Add work', html, {
+      userTagId: myId,
+      onMount: () => {
+        $('modalCancelBtn').addEventListener('click', closeModal);
+        const delBtn = $('modalDelWorkBtn');
+        if (delBtn && editWorkId) {
+          delBtn.addEventListener('click', () => {
+            closeModal();
+            deleteWorkItem(editWorkId);
+          });
+        }
+        $('workModalForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const title = $('wrkTitle').value.trim();
+          if (!title) return;
+          const nextTo = $('wrkAssignTo').value === 'her' ? 'her' : 'me';
+          const nextStatus = $('wrkStatus').value;
+          const nextPriority = $('wrkPriority').value;
+          const nextDue = $('wrkDue').value;
+          const nextRecur = $('wrkRecur').value || 'none';
+          const nextNotes = $('wrkNotes').value.trim();
+          const nextProjectId = $('wrkProject') ? ($('wrkProject').value || null) : (selectedProjId || null);
+          const nowIso = new Date().toISOString();
+          let spawnedNext = null;
+
+          if (isEdit && editWorkId) {
+            const liveItem = (app.state.workItems || []).find((w) => w.id === editWorkId);
+            if (liveItem) {
+              const wasDone = liveItem.status === 'done';
+              const changedOwner = liveItem.assignedTo !== nextTo;
+              liveItem.title = title;
+              liveItem.notes = nextNotes;
+              liveItem.projectId = nextProjectId;
+              liveItem.assignedTo = nextTo;
+              if (changedOwner) liveItem.assignedBy = myId;
+              liveItem.priority = nextPriority;
+              liveItem.dueDate = nextDue;
+              liveItem.recurrence = nextRecur;
+              liveItem.status = nextStatus;
+              liveItem.completedAt = nextStatus === 'done' ? (liveItem.completedAt || nowIso) : null;
+              liveItem.updatedAt = nowIso;
+              if (!wasDone && nextStatus === 'done' && nextRecur !== 'none') {
+                spawnedNext = store.createNextRecurringWorkItem(liveItem, todayKey());
+                if (spawnedNext) app.state.workItems.unshift(spawnedNext);
+              }
+            }
+          } else {
+            app.state.workItems.unshift(
+              store.normalizeWorkItem({
+                id: store.makeId('wrk'),
+                title,
+                notes: nextNotes,
+                projectId: nextProjectId,
+                assignedTo: nextTo,
+                assignedBy: myId,
+                priority: nextPriority,
+                dueDate: nextDue,
+                recurrence: nextRecur,
+                status: nextStatus,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                completedAt: nextStatus === 'done' ? nowIso : null,
+              })
+            );
+          }
+
+          queueSave();
+          renderChrome();
+          closeModal();
+          renderView();
+          if (spawnedNext) {
+            showToast(`Scheduled next ${nextRecur} task for ${store.formatShortDate(spawnedNext.dueDate)}`);
+          }
+        });
+      },
+    });
+  }
+
+  // ---- VIEW 3: WISHLIST ----
+  function renderWishlistView(container) {
+    const myId = currentUserId();
+    const otherId = otherUserId();
+    const currency = (app.state.settings && app.state.settings.currency) || '₹';
+    const allItems = Array.isArray(app.state.wishlist) ? app.state.wishlist : [];
+
+    const scopeFiltered = allItems.filter((item) => {
+      if (app.ui.wishScope === 'mine' && item.forWho !== myId) return false;
+      if (app.ui.wishScope === 'partner' && item.forWho !== otherId) return false;
+      if (app.ui.wishScope === 'both' && item.forWho !== 'both') return false;
+      return true;
+    });
+
+    const scopeStats = store.getWishlistSummary(scopeFiltered);
+    const pricedWantedCount = scopeFiltered.filter((i) => i.status === 'wanted' && i.price !== null && Number.isFinite(Number(i.price))).length;
+
+    const wishNeedle = String(app.ui.wishSearch || '').trim().toLowerCase();
+    const filtered = scopeFiltered.filter((item) => {
+      if (app.ui.wishStatus === 'wanted' && item.status !== 'wanted') return false;
+      if (app.ui.wishStatus === 'bought' && item.status !== 'bought') return false;
+      if (wishNeedle) {
+        const hay = `${item.title || ''} ${item.notes || ''} ${item.category || ''}`.toLowerCase();
+        if (!hay.includes(wishNeedle)) return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+    const headHtml = `
+      <div class="page-head">
+        <div>
+          <div class="page-eyebrow">Shared &amp; personal</div>
+          <h1 class="page-title">Wishlist</h1>
+          <p class="page-subtitle">Save things worth buying, gifting, or experiencing together</p>
+        </div>
+        ${scopeStats.wantedTotal > 0 ? `
+          <div class="wishlist-total-card">
+            <div>
+              <div class="wishlist-total-label">Wanted total</div>
+              <div class="wishlist-total-meta">${pricedWantedCount} priced ${pricedWantedCount === 1 ? 'item' : 'items'}</div>
+            </div>
+            <div class="wishlist-total-amount">${esc(store.formatMoney(scopeStats.wantedTotal, currency))}</div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    const filterHtml = `
+      <div class="filter-bar">
+        <div class="segmented" role="group" aria-label="Wishlist status filter">
+          <button type="button" class="seg-btn ${app.ui.wishStatus === 'wanted' ? 'active' : ''}" data-wish-status="wanted">Wanted (${scopeStats.wantedCount})</button>
+          <button type="button" class="seg-btn ${app.ui.wishStatus === 'bought' ? 'active' : ''}" data-wish-status="bought">Bought (${scopeStats.boughtCount})</button>
+          <button type="button" class="seg-btn ${app.ui.wishStatus === 'all' ? 'active' : ''}" data-wish-status="all">All (${scopeFiltered.length})</button>
+        </div>
+        <div class="pill-row" role="group" aria-label="Wishlist scope filter">
+          <button type="button" class="filter-pill ${app.ui.wishScope === 'all' ? 'active' : ''}" data-wish-scope="all">All</button>
+          <button type="button" class="filter-pill ${app.ui.wishScope === 'mine' ? 'active' : ''}" data-wish-scope="mine">Mine</button>
+          <button type="button" class="filter-pill ${app.ui.wishScope === 'partner' ? 'active' : ''}" data-wish-scope="partner">${esc(memberName(otherId))}'s</button>
+          <button type="button" class="filter-pill ${app.ui.wishScope === 'both' ? 'active' : ''}" data-wish-scope="both">Both</button>
+        </div>
+        <div class="search-box">
+          <span class="search-box-icon">${ICONS.searchXs}</span>
+          <input type="search" id="wishSearchInput" placeholder="Search wishlist…" value="${esc(app.ui.wishSearch)}" aria-label="Search wishlist" />
+          ${app.ui.wishSearch ? `<button type="button" class="search-box-clear" id="clearWishSearch" aria-label="Clear search">${ICONS.closeXs}</button>` : ''}
+        </div>
+      </div>
+    `;
+
+    let bodyHtml;
+    if (filtered.length === 0) {
+      const emptyTitle = allItems.length === 0 ? 'Wishlist is empty' : 'No items match this filter';
+      const emptyDesc = allItems.length === 0
+        ? 'Save gifts, tech, home upgrades, or experiences for yourself, your partner, or both of you.'
+        : 'Try switching filters or add a new item.';
+      bodyHtml = `
+        <div class="empty-state">
+          <div class="empty-icon">${ICONS.wishEmpty}</div>
+          <h2 class="empty-title">${esc(emptyTitle)}</h2>
+          <p class="empty-desc">${esc(emptyDesc)}</p>
+          <button type="button" class="btn-primary" id="emptyAddWishBtn">${ICONS.plus} Add to wishlist</button>
+        </div>
+      `;
+    } else {
+      const renderWishCard = (item) => {
+        const isBought = item.status === 'bought';
+        const priceStr = store.formatMoney(item.price, currency);
+        const safeUrl = store.sanitizeUrl(item.url);
+        const domain = safeUrl ? extractDomain(safeUrl) : '';
+
+        const forBadge = item.forWho === 'both'
+          ? `<span class="badge badge-for-both"><span class="dual-dot"><span class="d-me"></span><span class="d-her"></span></span><span>Both</span></span>`
+          : `<span class="badge badge-for-${item.forWho}"><span class="avatar-2xs ${item.forWho === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(memberName(item.forWho)))}</span><span>${esc(memberName(item.forWho))}</span></span>`;
+
+        const catCls = categoryClass(item.category);
+
+        return `
+          <article class="wish-card ${isBought ? 'is-bought' : ''}">
+            <div>
+              <div class="wish-meta-top">
+                <div class="wish-meta-left">
+                  ${forBadge}
+                  <span class="badge ${catCls}">${esc(item.category || 'General')}</span>
+                </div>
+                ${isBought ? `<span class="badge status-done">${ICONS.checkSm}<span>Bought</span></span>` : ''}
+              </div>
+              <div class="wish-title-row">
+                <div class="wish-title">${esc(item.title)}</div>
+                ${priceStr ? `
+                  <div class="wish-price-wrap">
+                    <div class="wish-price">${esc(priceStr)}</div>
+                    <div class="wish-price-sub">${isBought ? 'paid' : 'est.'}</div>
+                  </div>
+                ` : ''}
+              </div>
+              ${item.notes ? `<div class="wish-notes">${esc(item.notes)}</div>` : ''}
+              ${safeUrl ? `
+                <a class="domain-chip" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(safeUrl)}">
+                  ${ICONS.globe}
+                  <span>${esc(domain)}</span>
+                  ${ICONS.ext}
+                </a>
+              ` : ''}
+            </div>
+            <div class="wish-foot">
+              <span class="wish-added-by">
+                <span class="avatar-2xs ${item.addedBy === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(memberName(item.addedBy)))}</span>
+                <span>Added by ${esc(memberName(item.addedBy))}</span>
+              </span>
+              <div class="wish-actions">
+                <button
+                  type="button"
+                  class="${isBought ? 'btn-ghost btn-sm' : 'btn-secondary btn-sm'}"
+                  data-toggle-wish="${esc(item.id)}"
+                >${isBought ? 'Move back' : 'Mark Bought'}</button>
+                <button type="button" class="icon-btn-quiet" data-edit-wish="${esc(item.id)}" title="Edit" aria-label="Edit ${esc(item.title)}">${ICONS.edit}</button>
+                <button type="button" class="icon-btn-quiet danger" data-del-wish="${esc(item.id)}" title="Delete" aria-label="Delete ${esc(item.title)}">${ICONS.trash}</button>
+              </div>
+            </div>
+          </article>
+        `;
+      };
+
+      if (app.ui.wishStatus === 'all') {
+        const wantedItems = filtered.filter((i) => i.status === 'wanted');
+        const boughtItems = filtered.filter((i) => i.status === 'bought');
+        bodyHtml = `
+          ${wantedItems.length ? `<div class="wish-grid">${wantedItems.map(renderWishCard).join('')}</div>` : ''}
+          ${boughtItems.length ? `<div class="work-section-label">Bought (${boughtItems.length})</div><div class="wish-grid">${boughtItems.map(renderWishCard).join('')}</div>` : ''}
+        `;
+      } else {
+        bodyHtml = `<div class="wish-grid">${filtered.map(renderWishCard).join('')}</div>`;
+      }
+    }
+
+    container.innerHTML = `${headHtml}${filterHtml}${bodyHtml}`;
+
+    const emptyAdd = $('emptyAddWishBtn');
+    if (emptyAdd) emptyAdd.addEventListener('click', () => openWishModal());
+
+    container.querySelectorAll('[data-wish-status]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        app.ui.wishStatus = btn.dataset.wishStatus;
+        renderWishlistView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-wish-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        app.ui.wishScope = btn.dataset.wishScope;
+        renderWishlistView(container);
+      });
+    });
+
+    const wishSearchEl = $('wishSearchInput');
+    if (wishSearchEl) {
+      wishSearchEl.addEventListener('input', (e) => {
+        const pos = e.target.selectionStart;
+        app.ui.wishSearch = e.target.value;
+        renderWishlistView(container);
+        const re = $('wishSearchInput');
+        if (re) {
+          re.focus();
+          if (typeof pos === 'number') re.setSelectionRange(pos, pos);
+        }
+      });
+    }
+    const clearWishSearchBtn = $('clearWishSearch');
+    if (clearWishSearchBtn) {
+      clearWishSearchBtn.addEventListener('click', () => {
+        app.ui.wishSearch = '';
+        renderWishlistView(container);
+      });
+    }
+
+    container.querySelectorAll('[data-toggle-wish]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = app.state.wishlist.find((w) => w.id === btn.dataset.toggleWish);
+        if (!item) return;
+        item.status = item.status === 'bought' ? 'wanted' : 'bought';
+        item.updatedAt = new Date().toISOString();
+        queueSave();
+        renderWishlistView(container);
+        showToast(item.status === 'bought' ? `Marked "${item.title}" as bought` : `Moved "${item.title}" back to wanted`);
+      });
+    });
+
+    container.querySelectorAll('[data-edit-wish]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = app.state.wishlist.find((w) => w.id === btn.dataset.editWish);
+        if (item) openWishModal(item);
+      });
+    });
+
+    container.querySelectorAll('[data-del-wish]').forEach((btn) => {
+      btn.addEventListener('click', () => deleteWishItem(btn.dataset.delWish));
+    });
+  }
+
+  function deleteWishItem(id) {
+    const idx = app.state.wishlist.findIndex((w) => w.id === id);
+    if (idx < 0) return;
+    const removed = app.state.wishlist.splice(idx, 1)[0];
+    store.recordTombstone(app.state, id);
+    queueSave();
+    renderView();
+    showToast(`Deleted "${removed.title}"`, {
+      onUndo: () => {
+        const prevDeadAt = store.clearTombstone(app.state, id);
+        if (!app.state.wishlist.some((w) => w.id === removed.id)) {
+          removed.updatedAt = store.nextUndoTimestamp(prevDeadAt);
+          app.state.wishlist.splice(Math.min(idx, app.state.wishlist.length), 0, removed);
+        }
+        queueSave();
+        renderView();
+      },
+    });
+  }
+
+  function openWishModal(item = null) {
+    const isEdit = Boolean(item);
+    const editWishId = item ? item.id : null;
+    const activeId = currentUserId();
+    const currency = (app.state.settings && app.state.settings.currency) || '₹';
+    const isShared = item ? item.forWho === 'both' : false;
+    const category = item ? item.category : 'General';
+    const status = item ? item.status : 'wanted';
+    const categories = [...new Set([...store.WISHLIST_CATEGORIES, category])];
+
+    const html = `
+      <form id="wishModalForm" class="form-stack">
+        <div class="field">
+          <label for="wshTitle">Item name</label>
+          <input id="wshTitle" type="text" required placeholder="e.g. Espresso machine, Weekend trip" value="${esc(item ? item.title : '')}" />
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label for="wshPrice">Price (${esc(currency)}, optional)</label>
+            <input id="wshPrice" type="number" min="0" step="any" placeholder="0" value="${esc(item && item.price !== null ? item.price : '')}" />
+          </div>
+          <div class="field">
+            <label for="wshCategory">Category</label>
+            <select id="wshCategory">
+              ${categories.map((c) => `<option value="${esc(c)}" ${c === category ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${isEdit ? `
+          <div class="field">
+            <label for="wshStatus">Status</label>
+            <select id="wshStatus">
+              <option value="wanted" ${status === 'wanted' ? 'selected' : ''}>Wanted</option>
+              <option value="bought" ${status === 'bought' ? 'selected' : ''}>Bought</option>
+            </select>
+          </div>
+        ` : ''}
+        <label class="checkbox-card" for="wshShared">
+          <input id="wshShared" type="checkbox" ${isShared ? 'checked' : ''} />
+          <div>
+            <div class="checkbox-card-text">Shared wishlist item (for both of us)</div>
+            <div class="checkbox-card-sub">Leave unchecked to save just for ${esc(memberName(activeId))}</div>
+          </div>
+        </label>
+        <div class="field">
+          <label for="wshUrl">Link (optional)</label>
+          <input id="wshUrl" type="text" placeholder="https://..." value="${esc(item ? item.url : '')}" />
+        </div>
+        <div class="field">
+          <label for="wshNotes">Notes (optional)</label>
+          <textarea id="wshNotes" placeholder="Size, color, store, or why we want it...">${esc(item ? item.notes : '')}</textarea>
+        </div>
+        <div class="modal-footer ${isEdit ? 'spread' : ''}">
+          ${isEdit ? `<button type="button" class="btn-danger" id="modalDelWishBtn">Delete</button>` : ''}
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn-ghost" id="modalCancelBtn">Cancel</button>
+            <button type="submit" class="btn-primary">${isEdit ? 'Save changes' : 'Add item'}</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    openModal(isEdit ? 'Edit wishlist item' : 'Add to wishlist', html, {
+      userTagId: activeId,
+      onMount: () => {
+        $('modalCancelBtn').addEventListener('click', closeModal);
+          const delBtn = $('modalDelWishBtn');
+        if (delBtn && editWishId) {
+          delBtn.addEventListener('click', () => {
+            closeModal();
+            deleteWishItem(editWishId);
+          });
+        }
+        $('wishModalForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const title = $('wshTitle').value.trim();
+          if (!title) return;
+          const rawPrice = $('wshPrice').value.trim();
+          const price = rawPrice === '' ? null : Number(rawPrice);
+          const sharedChecked = $('wshShared').checked;
+          const nowIso = new Date().toISOString();
+          const liveItem = isEdit && editWishId ? (app.state.wishlist || []).find((w) => w.id === editWishId) : null;
+          const nextForWho = sharedChecked ? 'both' : (liveItem && liveItem.forWho !== 'both' ? liveItem.forWho : activeId);
+          const payload = {
+            title,
+            forWho: nextForWho,
+            price: Number.isFinite(price) && price >= 0 ? price : null,
+            category: $('wshCategory').value,
+            status: $('wshStatus') ? $('wshStatus').value : 'wanted',
+            url: $('wshUrl').value.trim(),
+            notes: $('wshNotes').value.trim(),
+            updatedAt: nowIso,
+          };
+
+          if (liveItem) {
+            Object.assign(liveItem, payload);
+          } else {
+            app.state.wishlist.unshift(
+              store.normalizeWishlistItem({
+                id: store.makeId('wsh'),
+                ...payload,
+                addedBy: activeId,
+                createdAt: nowIso,
+              })
+            );
+          }
+
+          queueSave();
+          closeModal();
+          renderView();
+        });
+      },
+    });
+  }
+
+  // ---- NOTIFICATIONS & REMINDERS CENTER MODAL ----
+  function formatRelativeTime(iso) {
+    const ms = Date.parse(iso || '');
+    if (!Number.isFinite(ms)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return 'Just now';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    return `${Math.floor(diffSec / 86400)}d ago`;
+  }
+
+  function openNotificationsModal() {
+    const uid = signedInUserId();
+    const today = todayKey();
+    const perm = getNotificationPermission();
+    const member = store.getMember(app.state, uid);
+    const remainingHabits = (member.habits || []).filter((h) => !store.isHabitDone(app.state, uid, h.id, today));
+    const overdueTasks = (app.state.workItems || []).filter((w) => w.status !== 'done' && w.assignedTo === uid && w.dueDate && w.dueDate < today);
+    const dueTodayTasks = (app.state.workItems || []).filter((w) => w.status !== 'done' && w.assignedTo === uid && w.dueDate === today);
+    const partnerActivity = (app.state.activity || [])
+      .filter((ev) => ev && ev.actorId !== uid && (ev.targetId === uid || ev.targetId === 'both'))
+      .slice(0, 15);
+    const hasUnread = partnerActivity.some((ev) => !(ev.readBy && ev.readBy[uid]));
+
+    const permBanner = perm === 'granted'
+      ? ''
+      : perm === 'unsupported'
+        ? ''
+        : `
+          <div class="notif-perm-banner">
+            <div>
+              <div class="notif-card-title">Browser notifications are ${perm === 'denied' ? 'blocked' : 'off'}</div>
+              <div class="notif-card-sub">${perm === 'denied' ? 'Allow notifications in site settings for reminders.' : 'Enable alerts for habit reminders & partner task assignments.'}</div>
+            </div>
+            ${perm !== 'denied' ? `<button type="button" class="btn-primary btn-sm" id="notifEnablePermBtn">Enable</button>` : ''}
+          </div>
+        `;
+
+    const overdueHtml = overdueTasks.length || dueTodayTasks.length
+      ? `
+        <div class="notif-section">
+          <div class="notif-section-head">
+            <span>Tasks needing attention</span>
+            <span>${overdueTasks.length + dueTodayTasks.length}</span>
+          </div>
+          ${overdueTasks.map((w) => `
+            <div class="notif-card is-overdue">
+              <div style="min-width:0;">
+                <div class="notif-card-title">${esc(w.title)}</div>
+                <div class="notif-card-sub">Overdue · ${esc(store.formatShortDate(w.dueDate))}</div>
+              </div>
+              <button type="button" class="btn-secondary btn-sm" data-notif-open-work="1">Open</button>
+            </div>
+          `).join('')}
+          ${dueTodayTasks.map((w) => `
+            <div class="notif-card">
+              <div style="min-width:0;">
+                <div class="notif-card-title">${esc(w.title)}</div>
+                <div class="notif-card-sub">Due today</div>
+              </div>
+              <button type="button" class="btn-secondary btn-sm" data-notif-open-work="1">Open</button>
+            </div>
+          `).join('')}
+        </div>
+      `
+      : '';
+
+    const habitsHtml = remainingHabits.length
+      ? `
+        <div class="notif-section">
+          <div class="notif-section-head">
+            <span>Remaining habits today</span>
+            <span>${remainingHabits.length} left</span>
+          </div>
+          ${remainingHabits.slice(0, 6).map((h) => `
+            <div class="notif-card">
+              <div style="min-width:0;">
+                <div class="notif-card-title">${esc(h.title)}</div>
+                <div class="notif-card-sub">${esc(h.timeHint)}${h.reminderTime ? ` · Reminder at ${esc(h.reminderTime)}` : ''}</div>
+              </div>
+              <button type="button" class="btn-secondary btn-sm" data-notif-done-habit="${esc(h.id)}">Done</button>
+            </div>
+          `).join('')}
+        </div>
+      `
+      : '';
+
+    const activityHtml = `
+      <div class="notif-section">
+        <div class="notif-section-head">
+          <span>Partner updates</span>
+          ${hasUnread ? `<button type="button" class="btn-ghost btn-sm" id="markAllNotifReadBtn" style="height:24px; padding:0 8px; font-size:11.5px;">Mark all read</button>` : ''}
+        </div>
+        ${partnerActivity.length === 0
+          ? `<div class="notif-card"><div class="notif-card-sub">No partner notifications yet. When ${esc(memberName(uid === 'me' ? 'her' : 'me'))} assigns or completes a task, it shows up here.</div></div>`
+          : partnerActivity.map((ev) => {
+              const unread = !(ev.readBy && ev.readBy[uid]);
+              const destView = ev.type.startsWith('wish') ? 'wishlist' : 'work';
+              return `
+                <div class="notif-card ${unread ? 'is-unread' : ''}">
+                  <div style="min-width:0;">
+                    <div class="notif-card-title">${esc(ev.title)}</div>
+                    ${ev.detail ? `<div class="notif-card-sub">${esc(ev.detail)}</div>` : ''}
+                    <div class="notif-card-time">${esc(formatRelativeTime(ev.createdAt))}</div>
+                  </div>
+                  <button type="button" class="btn-ghost btn-sm" data-notif-goto="${destView}">View</button>
+                </div>
+              `;
+            }).join('')}
+      </div>
+    `;
+
+    const html = `
+      <div class="form-stack">
+        ${permBanner}
+        ${overdueHtml}
+        ${habitsHtml}
+        ${activityHtml}
+        <div class="modal-footer spread">
+          <button type="button" class="btn-ghost" id="notifOpenSettingsBtn">Reminder settings</button>
+          <button type="button" class="btn-primary" id="notifDoneBtn">Done</button>
+        </div>
+      </div>
+    `;
+
+    openModal('Notifications', html, {
+      wide: true,
+      autoFocus: false,
+      onMount: (bodyEl) => {
+        const enableBtn = $('notifEnablePermBtn');
+        if (enableBtn) {
+          enableBtn.addEventListener('click', async () => {
+            await requestNotificationPermission();
+            openNotificationsModal();
+          });
+        }
+        const markReadBtn = $('markAllNotifReadBtn');
+        if (markReadBtn) {
+          markReadBtn.addEventListener('click', async () => {
+            for (const ev of app.state.activity || []) {
+              if (!ev.readBy) ev.readBy = {};
+              ev.readBy[uid] = true;
+            }
+            renderChrome();
+            try {
+              const res = await fetch('/api/notifications/read', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                if (data.revision && data.revision > app.sync.revision) {
+                  app.sync.revision = data.revision;
+                  app.state.meta.revision = data.revision;
+                }
+              }
+              saveOfflineStateCache(app.state);
+              saveOfflineAuthCache();
+            } catch {
+              queueSave();
+            }
+            openNotificationsModal();
+          });
+        }
+        bodyEl.querySelectorAll('[data-notif-open-work]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            closeModal();
+            app.ui.activeMember = uid;
+            app.ui.workStatus = 'pending';
+            setView('work');
+          });
+        });
+        bodyEl.querySelectorAll('[data-notif-goto]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const target = btn.dataset.notifGoto;
+            closeModal();
+            setView(target);
+          });
+        });
+        bodyEl.querySelectorAll('[data-notif-done-habit]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const hid = btn.dataset.notifDoneHabit;
+            store.toggleHabitDone(app.state, uid, hid, today);
+            queueSave();
+            renderChrome();
+            renderView();
+            openNotificationsModal();
+          });
+        });
+        $('notifOpenSettingsBtn').addEventListener('click', () => {
+          closeModal();
+          openSettingsModal();
+        });
+        $('notifDoneBtn').addEventListener('click', closeModal);
+      },
+    });
+  }
+
+  // ---- ACCOUNT & SETTINGS MODAL ----
+  function openSettingsModal() {
+    const accounts = {};
+    for (const acc of app.auth.accounts || []) {
+      accounts[acc.id] = acc;
+    }
+    const meAcc = accounts.me || { id: 'me', name: memberName('me'), username: 'jatin' };
+    const herAcc = accounts.her || { id: 'her', name: memberName('her'), username: 'partner' };
+    const currency = app.state.settings.currency || '₹';
+    const theme = app.state.settings.theme || 'dark';
+    const timezone = app.state.settings.timezone || store.DEFAULT_TZ;
+    const tzChoices = [...new Set([timezone, ...TIMEZONES])];
+    const notif = getNotifSettings();
+    const perm = getNotificationPermission();
+
+    const accountCard = (acc) => `
+      <form class="settings-section" data-account-form="${acc.id}">
+        <div class="settings-section-title" style="display:flex; align-items:center; gap:8px;">
+          <span class="avatar-xs ${acc.id === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(acc.name))}</span>
+          <span>${esc(acc.name)}${signedInUserId() === acc.id ? ' (Signed in)' : ''}</span>
+        </div>
+        <div class="form-row-2">
+          <div class="field">
+            <label>Display name</label>
+            <input name="name" type="text" required value="${esc(acc.name)}" />
+          </div>
+          <div class="field">
+            <label>Username</label>
+            <input name="username" type="text" required value="${esc(acc.username)}" />
+          </div>
+        </div>
+        <div class="form-row-2" style="margin-top:10px; align-items:end;">
+          <div class="field">
+            <label>New password (optional)</label>
+            <input name="newPassword" type="password" minlength="4" placeholder="Leave blank to keep" autocomplete="new-password" />
+          </div>
+          <div>
+            <button type="submit" class="btn-secondary" style="width:100%; height:38px;">Save account</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    const html = `
+      <div class="form-stack">
+        ${accountCard(meAcc)}
+        ${accountCard(herAcc)}
+
+        <div class="settings-section">
+          <div class="settings-section-title">Notifications &amp; Reminders</div>
+          <label class="checkbox-card" for="setNotifEnabled">
+            <input id="setNotifEnabled" type="checkbox" ${notif.enabled ? 'checked' : ''} />
+            <div>
+              <div class="checkbox-card-text">Enable daily reminders &amp; partner alerts</div>
+              <div class="checkbox-card-sub">Synced with the PersonalTrack Android app &amp; web notifications</div>
+            </div>
+          </label>
+          <div class="form-row-2" style="margin-top:10px;">
+            <div class="field">
+              <label for="setMorningTime">Morning reminder</label>
+              <input id="setMorningTime" type="time" value="${esc(notif.morningTime)}" />
+            </div>
+            <div class="field">
+              <label for="setEveningTime">Evening reminder</label>
+              <input id="setEveningTime" type="time" value="${esc(notif.eveningTime)}" />
+            </div>
+          </div>
+          <div class="notif-toggle-grid">
+            <label class="checkbox-card" for="setNotifHabits">
+              <input id="setNotifHabits" type="checkbox" ${notif.habitReminders ? 'checked' : ''} />
+              <div><div class="checkbox-card-text">Habit check-ins</div></div>
+            </label>
+            <label class="checkbox-card" for="setNotifDue">
+              <input id="setNotifDue" type="checkbox" ${notif.dueTaskReminders ? 'checked' : ''} />
+              <div><div class="checkbox-card-text">Due &amp; overdue tasks</div></div>
+            </label>
+            <label class="checkbox-card" for="setNotifPartner">
+              <input id="setNotifPartner" type="checkbox" ${notif.partnerAlerts ? 'checked' : ''} />
+              <div><div class="checkbox-card-text">Partner assignments</div></div>
+            </label>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label for="setNtfyTopic">Optional ntfy.sh topic (extra push relay)</label>
+            <input id="setNtfyTopic" type="text" placeholder="e.g. personaltrack-my-secret-topic" value="${esc(notif.ntfyTopic || '')}" />
+          </div>
+          <div class="settings-actions" style="margin-top:10px;">
+            ${perm !== 'granted' && perm !== 'unsupported'
+              ? `<button type="button" class="btn-primary btn-sm" id="settingsEnableNotifBtn">Allow browser notifications</button>`
+              : ''}
+            <button type="button" class="btn-secondary btn-sm" id="settingsTestNotifBtn">Send test notification</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Preferences</div>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="setCurrency">Wishlist currency</label>
+              <select id="setCurrency">
+                ${CURRENCIES.map((c) => `<option value="${esc(c)}" ${currency === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="setTheme">Theme</label>
+              <select id="setTheme">
+                <option value="dark" ${theme === 'dark' ? 'selected' : ''}>Dark</option>
+                <option value="light" ${theme === 'light' ? 'selected' : ''}>Light</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label for="setTimezone">Timezone</label>
+            <select id="setTimezone">
+              ${tzChoices.map((tz) => `<option value="${esc(tz)}" ${timezone === tz ? 'selected' : ''}>${esc(tz)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Mobile App (PWA)</div>
+          <div class="pwa-settings-row">
+            <div class="pwa-settings-info">
+              <div class="pwa-settings-title">
+                ${app.pwa.isStandalone ? 'Installed as App' : 'Install on phone or desktop'}
+              </div>
+              <div class="pwa-settings-sub">
+                ${app.pwa.isStandalone
+                  ? 'PersonalTrack is running in standalone app mode.'
+                  : app.pwa.deferredPrompt
+                    ? 'Add PersonalTrack to your home screen for one-tap full-screen access.'
+                    : app.pwa.isIOS
+                      ? 'Add to your iPhone or iPad Home Screen via Safari Share.'
+                      : 'Install from your browser menu (“Install app” or “Add to Home Screen”).'}
+              </div>
+            </div>
+            ${app.pwa.isStandalone
+              ? `<span class="badge status-done">${ICONS.checkSm}<span>Installed</span></span>`
+              : `<button type="button" class="btn-primary btn-sm" id="settingsInstallPwaBtn">${app.pwa.isIOS ? ICONS.shareIos : ICONS.download}<span>${app.pwa.isIOS ? 'How to install' : 'Install app'}</span></button>`}
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">Data &amp; Backup</div>
+          <div class="settings-actions">
+            <button type="button" class="btn-secondary btn-sm" id="exportJsonBtn">Export JSON</button>
+            <button type="button" class="btn-secondary btn-sm" id="importJsonBtn">Import JSON</button>
+            <button type="button" class="btn-secondary btn-sm" id="serverBackupBtn">Save server backup</button>
+          </div>
+        </div>
+
+        <div class="modal-footer spread">
+          <button type="button" class="btn-danger" id="signOutBtn">Sign out</button>
+          <button type="button" class="btn-primary" id="settingsDoneBtn">Done</button>
+        </div>
+      </div>
+    `;
+
+    openModal('Account & Settings', html, {
+      wide: true,
+      autoFocus: false,
+      onMount: (bodyEl) => {
+        bodyEl.querySelectorAll('[data-account-form]').forEach((form) => {
+          form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const submitBtn = form.querySelector('button[type="submit"]');
+            if (submitBtn && submitBtn.disabled) return;
+            if (submitBtn) submitBtn.disabled = true;
+            const accountId = form.dataset.accountForm;
+            const name = form.elements.name.value.trim();
+            const username = form.elements.username.value.trim();
+            const newPassword = form.elements.newPassword.value;
+            try {
+              const res = await fetch('/api/auth/update-account', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ accountId, name, username, newPassword }),
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                showToast(data.error || 'Could not update account');
+                return;
+              }
+              app.auth.accounts = data.accounts || app.auth.accounts;
+              app.state.members[accountId].name = name;
+              if (data.revision && data.revision > app.sync.revision) {
+                app.sync.revision = data.revision;
+                app.state.meta.revision = data.revision;
+              }
+              if (app.auth.user && app.auth.user.id === accountId) {
+                app.auth.user.name = name;
+                app.auth.user.username = username;
+              }
+              saveOfflineAuthCache();
+              saveOfflineStateCache(app.state);
+              form.elements.newPassword.value = '';
+              renderChrome();
+              renderView();
+              showToast(`Updated ${name}'s account`);
+            } catch {
+              showToast('Network error updating account');
+            } finally {
+              if (submitBtn) submitBtn.disabled = false;
+            }
+          });
+        });
+
+        const saveNotifSettings = () => {
+          const n = getNotifSettings();
+          n.enabled = $('setNotifEnabled').checked;
+          n.morningTime = store.normalizeClockTime($('setMorningTime').value, '08:00');
+          n.eveningTime = store.normalizeClockTime($('setEveningTime').value, '20:30');
+          n.habitReminders = $('setNotifHabits').checked;
+          n.dueTaskReminders = $('setNotifDue').checked;
+          n.partnerAlerts = $('setNotifPartner').checked;
+          n.ntfyTopic = $('setNtfyTopic').value.trim().replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+          app.state.settings.updatedAt = new Date().toISOString();
+          queueSave();
+        };
+
+        ['setNotifEnabled', 'setMorningTime', 'setEveningTime', 'setNotifHabits', 'setNotifDue', 'setNotifPartner', 'setNtfyTopic'].forEach((id) => {
+          const el = $(id);
+          if (el) el.addEventListener('change', saveNotifSettings);
+        });
+
+        const enableNotifBtn = $('settingsEnableNotifBtn');
+        if (enableNotifBtn) {
+          enableNotifBtn.addEventListener('click', async () => {
+            await requestNotificationPermission();
+            openSettingsModal();
+          });
+        }
+
+        const testNotifBtn = $('settingsTestNotifBtn');
+        if (testNotifBtn) {
+          testNotifBtn.addEventListener('click', async () => {
+            let p = getNotificationPermission();
+            if (p === 'default') p = await requestNotificationPermission();
+            if (p === 'granted') {
+              await fireDeviceNotification('PersonalTrack', 'Notifications are working smoothly!', '/#habits', `test-${Date.now()}`);
+              showToast('Sent test notification');
+            } else {
+              showToast('Enable browser notifications first to see system alerts');
+            }
+          });
+        }
+
+        $('setCurrency').addEventListener('change', (e) => {
+          app.state.settings.currency = e.target.value;
+          app.state.settings.updatedAt = new Date().toISOString();
+          queueSave();
+          renderView();
+        });
+
+        $('setTheme').addEventListener('change', (e) => {
+          app.state.settings.theme = e.target.value === 'light' ? 'light' : 'dark';
+          app.state.settings.updatedAt = new Date().toISOString();
+          applyTheme(app.state.settings.theme);
+          queueSave();
+        });
+
+        $('setTimezone').addEventListener('change', (e) => {
+          app.state.settings.timezone = e.target.value || store.DEFAULT_TZ;
+          app.state.settings.updatedAt = new Date().toISOString();
+          queueSave();
+          renderView();
+        });
+
+        $('exportJsonBtn').addEventListener('click', () => {
+          const blob = new Blob([JSON.stringify(app.state, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `personaltrack-${todayKey()}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast('Exported JSON backup');
+        });
+
+        $('importJsonBtn').addEventListener('click', () => {
+          $('importFileInput').click();
+        });
+
+        $('serverBackupBtn').addEventListener('click', async () => {
+          try {
+            const res = await fetch('/api/backup', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) {
+              showToast(data.error || 'Backup failed');
+              return;
+            }
+            showToast('Server backup saved');
+          } catch {
+            showToast('Backup request failed');
+          }
+        });
+
+        const installPwaBtn = $('settingsInstallPwaBtn');
+        if (installPwaBtn) {
+          installPwaBtn.addEventListener('click', () => {
+            if (app.pwa.isIOS && !app.pwa.deferredPrompt) {
+              closeModal();
+              openIosInstallModal();
+            } else {
+              triggerPwaInstall();
+            }
+          });
+        }
+
+        $('signOutBtn').addEventListener('click', async () => {
+          if (app.sync.saveTimer) {
+            clearTimeout(app.sync.saveTimer);
+            app.sync.saveTimer = null;
+          }
+          try {
+            await fetch('/api/auth/logout', { method: 'POST' });
+          } catch {
+            // Proceed to show auth gate
+          }
+          clearOfflineStateCache();
+          app.auth.authenticated = false;
+          app.auth.user = null;
+          app.sync.dirtyOffline = false;
+          app.sync.revision = 0;
+          app.sync.mutationSeq = 0;
+          app.notif.knownActivityIds.clear();
+          app.notif.initializedActivity = false;
+          app.state = store.createStarterState();
+          renderPwaInstallBanner();
+          showAuthGate();
+        });
+
+        $('settingsDoneBtn').addEventListener('click', closeModal);
+      },
+    });
+  }
+
+  // ---- Primary Add Button ----
+  function triggerPrimaryAdd() {
+    if (app.ui.view === 'habits') openHabitModal(null, currentUserId());
+    else if (app.ui.view === 'work') openWorkModal();
+    else openWishModal();
+  }
+
+  // ---- Boot ----
+  async function enterWorkspace() {
+    showAppShell();
+    const hashView = window.location.hash.replace(/^#/, '');
+    if (VALID_VIEWS.includes(hashView)) {
+      app.ui.view = hashView;
+    }
+    try {
+      await fetchRemoteState();
+    } catch {
+      const cached = readOfflineStateCache();
+      if (cached) {
+        app.state = cached;
+        applyTheme(app.state.settings.theme);
+      }
+      updateSyncBadge('offline');
+    }
+    renderChrome();
+    renderView();
+    startSyncPolling();
+  }
+
+  function bindSheetSwipeToClose() {
+    const panel = $('modalPanel');
+    if (!panel) return;
+    let startY = 0;
+    let deltaY = 0;
+    let dragging = false;
+
+    panel.addEventListener('touchstart', (e) => {
+      if (window.innerWidth > 768) return;
+      if (!e.target.closest('.sheet-handle, .modal-head')) return;
+      if (panel.scrollTop > 0) return;
+      startY = e.touches[0].clientY;
+      deltaY = 0;
+      dragging = true;
+      panel.style.transition = 'none';
+    }, { passive: true });
+
+    panel.addEventListener('touchmove', (e) => {
+      if (!dragging) return;
+      deltaY = Math.max(0, e.touches[0].clientY - startY);
+      if (deltaY > 0) {
+        panel.style.transform = `translateY(${deltaY}px)`;
+      }
+    }, { passive: true });
+
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      panel.style.transition = '';
+      if (deltaY > 95) {
+        panel.style.transform = '';
+        closeModal();
+      } else {
+        panel.style.transform = '';
+      }
+    };
+
+    panel.addEventListener('touchend', endDrag, { passive: true });
+    panel.addEventListener('touchcancel', endDrag, { passive: true });
+  }
+
+  function bindGlobalEvents() {
+    document.querySelectorAll('[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => setView(btn.dataset.view));
+    });
+
+    document.querySelectorAll('[data-active-user]').forEach((btn) => {
+      btn.addEventListener('click', () => setActiveMember(btn.dataset.activeUser));
+    });
+
+    $('brandHome').addEventListener('click', (e) => {
+      e.preventDefault();
+      setView('habits');
+    });
+
+    $('themeToggleBtn').addEventListener('click', toggleTheme);
+    $('settingsBtn').addEventListener('click', openSettingsModal);
+    const notifBtn = $('notifBtn');
+    if (notifBtn) notifBtn.addEventListener('click', openNotificationsModal);
+    const syncChip = $('syncStatus');
+    if (syncChip) syncChip.addEventListener('click', () => pollRemoteVersion(true));
+    $('primaryAddBtn').addEventListener('click', triggerPrimaryAdd);
+    const mobileFab = $('mobileFabBtn');
+    if (mobileFab) mobileFab.addEventListener('click', triggerPrimaryAdd);
+    $('closeModalBtn').addEventListener('click', closeModal);
+    bindSheetSwipeToClose();
+
+    $('modalBackdrop').addEventListener('click', (e) => {
+      if (e.target === $('modalBackdrop')) closeModal();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (openCSelect && !openCSelect.menu.contains(e.target) && !openCSelect.trigger.contains(e.target)) {
+        closeCustomSelect(false);
+      }
+      if (openCDate && !openCDate.popover.contains(e.target) && !openCDate.trigger.contains(e.target)) {
+        closeCustomDate(false);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 768) {
+        closeCustomSelect(false);
+        closeCustomDate(false);
+      }
+    });
+    window.addEventListener('scroll', (e) => {
+      if (window.innerWidth <= 768) return;
+      if (openCSelect && !openCSelect.menu.contains(e.target)) closeCustomSelect(false);
+      if (openCDate && !openCDate.popover.contains(e.target)) closeCustomDate(false);
+    }, true);
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      app.pwa.deferredPrompt = e;
+      renderPwaInstallBanner();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      app.pwa.deferredPrompt = null;
+      app.pwa.isStandalone = true;
+      renderPwaInstallBanner();
+      showToast('PersonalTrack installed!');
+    });
+
+    window.addEventListener('online', () => {
+      if (!app.auth.authenticated) return;
+      if (app.sync.dirtyOffline) {
+        flushSave();
+      } else {
+        pollRemoteVersion(false);
+      }
+    });
+
+    window.addEventListener('offline', () => {
+      updateSyncBadge('offline');
+    });
+
+    window.addEventListener('pagehide', () => {
+      if (app.auth.authenticated && (app.sync.dirtyOffline || app.sync.saveTimer)) {
+        flushSave({ keepalive: true });
+      }
+    });
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'NAVIGATE_HASH' && ev.data.url) {
+          const h = String(ev.data.url).replace(/^\/?#?/, '');
+          if (VALID_VIEWS.includes(h)) setView(h);
+        }
+      });
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (openCSelect) {
+          e.preventDefault();
+          closeCustomSelect(true);
+          return;
+        }
+        if (openCDate) {
+          e.preventDefault();
+          closeCustomDate(true);
+          return;
+        }
+        if (app.modal.open) closeModal();
+        return;
+      }
+      if (!app.auth.authenticated || app.modal.open) return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        triggerPrimaryAdd();
+      } else if (e.key === '1') {
+        setView('habits');
+      } else if (e.key === '2') {
+        setView('work');
+      } else if (e.key === '3') {
+        setView('wishlist');
+      } else if (e.key === '/') {
+        const searchEl = $('workSearchInput') || $('wishSearchInput');
+        if (searchEl) {
+          e.preventDefault();
+          searchEl.focus();
+        }
+      }
+    });
+
+    window.addEventListener('hashchange', () => {
+      const h = window.location.hash.replace(/^#/, '');
+      if (VALID_VIEWS.includes(h) && h !== app.ui.view) {
+        setView(h, false);
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkScheduledReminders();
+        pollRemoteVersion(false);
+      } else if (app.auth.authenticated && (app.sync.dirtyOffline || app.sync.saveTimer)) {
+        flushSave({ keepalive: true });
+      }
+    });
+
+    $('importFileInput').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        app.state = store.normalizeState(parsed);
+        applyTheme(app.state.settings.theme);
+        await queueSave(true);
+        renderChrome();
+        renderView();
+        closeModal();
+        showToast('Imported data successfully');
+      } catch {
+        showToast('Invalid JSON file');
+      }
+    });
+  }
+
+  async function init() {
+    detectPwaEnvironment();
+    registerServiceWorker();
+    bindGlobalEvents();
+    applyTheme('dark');
+
+    try {
+      const res = await fetch('/api/auth/status', { cache: 'no-store' });
+      const data = await res.json();
+      app.auth.configured = Boolean(data.configured);
+      app.auth.authenticated = Boolean(data.authenticated);
+      app.auth.user = data.user || null;
+      app.auth.accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      app.auth.mode = data.mode || 'local';
+
+      const cachedAuth = readOfflineAuthCache();
+      if (cachedAuth && cachedAuth.dirtyOffline) {
+        const cachedState = readOfflineStateCache();
+        if (cachedState) {
+          app.state = cachedState;
+          app.sync.dirtyOffline = true;
+          app.sync.revision = Number(cachedAuth.revision) || 0;
+        }
+      }
+
+      if (app.auth.authenticated && app.auth.user) {
+        app.ui.activeMember = app.auth.user.id === 'her' ? 'her' : 'me';
+        app.ui.quickAssignTo = app.ui.activeMember;
+        saveOfflineAuthCache();
+        await enterWorkspace();
+      } else {
+        showAuthGate();
+      }
+    } catch {
+      const cached = readOfflineStateCache();
+      const cachedAuth = readOfflineAuthCache();
+      if (cached) {
+        app.auth.authenticated = true;
+        if (cachedAuth) {
+          app.auth.configured = Boolean(cachedAuth.configured);
+          app.auth.user = cachedAuth.user || null;
+          app.auth.accounts = Array.isArray(cachedAuth.accounts) ? cachedAuth.accounts : [];
+          app.auth.mode = cachedAuth.mode || 'local';
+          app.sync.revision = Number(cachedAuth.revision) || (cached.meta && cached.meta.revision) || 0;
+          app.sync.dirtyOffline = Boolean(cachedAuth.dirtyOffline);
+          if (app.auth.user && app.auth.user.id) {
+            app.ui.activeMember = app.auth.user.id === 'her' ? 'her' : 'me';
+            app.ui.quickAssignTo = app.ui.activeMember;
+          }
+        }
+        app.state = cached;
+        applyTheme(app.state.settings.theme);
+        showAppShell();
+        updateSyncBadge('offline');
+        renderChrome();
+        renderView();
+        startSyncPolling();
+      } else {
+        showAuthGate('Could not reach the server. Please refresh.');
+      }
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
 })();

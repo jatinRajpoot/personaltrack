@@ -3,11 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0A0B0E" />
+  <meta name="theme-color" content="#07080d" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="PersonalTrack" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="format-detection" content="telephone=no" />
   <title>PersonalTrack</title>
   <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,105 +27,136 @@
 
   <!-- Main App Shell -->
   <div class="app-root hidden" id="appShell">
-    <!-- Top Glass Bar -->
     <header class="header-bar">
       <div class="header-inner">
         <div class="header-left">
-          <a href="#today" class="brand" id="brandHome" aria-label="PersonalTrack home">
+          <a href="#habits" class="brand" id="brandHome" aria-label="PersonalTrack home">
             <span class="brand-mark" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 13l4 4L19 7"/>
+              </svg>
             </span>
             <span class="brand-text">PersonalTrack</span>
           </a>
 
-          <!-- Instant Avatar Person Switcher -->
-          <div class="person-switcher" id="memberSwitch" role="group" aria-label="Switch person">
-            <button class="person-pill active" data-member="me" id="memberBtnMe">
-              <span class="avatar avatar-me" id="avatarMe">J</span>
-              <span class="person-name" id="nameMe">Jatin</span>
+          <!-- Single Global Active-User Switcher -->
+          <div class="top-user-switcher" id="topUserSwitcher" role="group" aria-label="Active workspace user">
+            <button type="button" class="top-user-pill active" data-active-user="me" id="topUserMe">
+              <span class="avatar-2xs avatar-me" id="topUserAvatarMe">J</span>
+              <span class="top-user-name" id="topUserNameMe">Jatin</span>
             </button>
-            <button class="person-pill" data-member="her" id="memberBtnHer">
-              <span class="avatar avatar-her" id="avatarHer">P</span>
-              <span class="person-name" id="nameHer">Partner</span>
+            <button type="button" class="top-user-pill" data-active-user="her" id="topUserHer">
+              <span class="avatar-2xs avatar-her" id="topUserAvatarHer">B</span>
+              <span class="top-user-name" id="topUserNameHer">Bharti</span>
             </button>
           </div>
         </div>
 
-        <!-- 4 Clean Desktop Tabs -->
-        <nav class="desktop-nav" id="navList" aria-label="Main spaces">
-          <button class="nav-pill active" data-view="today">Today</button>
-          <button class="nav-pill" data-view="work">Work <span class="nav-count" id="badgeWork">0</span></button>
-          <button class="nav-pill" data-view="together">Together</button>
-          <button class="nav-pill" data-view="autopilot">Autopilot <span class="live-dot" id="badgeAutopilotDot"></span></button>
+        <!-- Desktop 3-Tab Navigation (centered & fixed in grid) -->
+        <nav class="desktop-nav" id="desktopNav" aria-label="Main navigation">
+          <button class="nav-pill active" data-view="habits" type="button">
+            <span>Habits</span>
+          </button>
+          <button class="nav-pill" data-view="work" type="button">
+            <span>Work</span>
+            <span class="nav-badge hidden" id="badgeWorkDesktop">0</span>
+          </button>
+          <button class="nav-pill" data-view="wishlist" type="button">
+            <span>Wishlist</span>
+          </button>
         </nav>
 
         <div class="header-right">
-          <span class="sync-chip" id="syncStatus">
+          <button class="sync-chip" id="syncStatus" type="button" title="Click to sync now">
             <span class="sync-dot"></span>
-            <span id="syncText">Synced</span>
-          </span>
-          <button class="icon-btn" id="themeToggleBtn" aria-label="Toggle theme" title="Toggle theme"></button>
-          <button class="btn-primary" id="quickAddBtn">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-            <span class="hide-xs">New</span>
+            <span class="sync-label" id="syncText">Synced</span>
+          </button>
+          <button class="icon-btn notif-btn" id="notifBtn" type="button" aria-label="Notifications & reminders" title="Notifications & reminders">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span class="notif-badge hidden" id="badgeNotif">0</span>
+          </button>
+          <button class="icon-btn" id="themeToggleBtn" type="button" aria-label="Toggle theme" title="Toggle theme"></button>
+          <button class="icon-btn" id="settingsBtn" type="button" aria-label="Account and settings" title="Account &amp; settings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+          <button class="btn-primary btn-add-top" id="primaryAddBtn" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span class="hide-xs" id="primaryAddLabel">Habit</span>
           </button>
         </div>
       </div>
     </header>
 
-    <!-- Quiet indicator when viewing the other person's space -->
-    <div class="partner-view-banner hidden" id="viewingOtherBar">
-      <div class="partner-view-inner">
-        <span id="viewingOtherText"></span>
-        <button class="btn-ghost btn-xs" id="backToMineBtn">Back to mine</button>
-      </div>
-    </div>
+    <div class="pwa-install-banner hidden" id="pwaInstallBanner" role="region" aria-label="Install PersonalTrack"></div>
 
-    <!-- Main Workspace -->
     <main class="main-canvas" id="viewContainer"></main>
 
-    <!-- Mobile Bottom Tab Bar -->
-    <nav class="mobile-tabbar" id="mobileNavList" aria-label="Mobile navigation">
-      <button class="tab-btn active" data-view="today">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        <span>Today</span>
+    <!-- Thumb-reachable Mobile Floating Action Button -->
+    <button class="mobile-fab" id="mobileFabBtn" type="button" aria-label="Add new item">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+        <path d="M12 5v14M5 12h14"/>
+      </svg>
+    </button>
+
+    <!-- Mobile Bottom 3-Tab Bar -->
+    <nav class="mobile-tabbar" id="mobileNav" aria-label="Mobile navigation">
+      <button class="tab-btn active" data-view="habits" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 11l3 3L22 4"/>
+          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+        </svg>
+        <span>Habits</span>
       </button>
-      <button class="tab-btn" data-view="work">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
+      <button class="tab-btn" data-view="work" type="button">
+        <span class="tab-icon-wrap">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="7" width="20" height="14" rx="2"/>
+            <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>
+          </svg>
+          <span class="tab-badge hidden" id="badgeWorkMobile">0</span>
+        </span>
         <span>Work</span>
       </button>
-      <button class="tab-btn" data-view="together">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
-        <span>Together</span>
-      </button>
-      <button class="tab-btn" data-view="autopilot">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span>Autopilot</span>
+      <button class="tab-btn" data-view="wishlist" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+        </svg>
+        <span>Wishlist</span>
       </button>
     </nav>
   </div>
 
   <!-- Modal / Mobile Bottom Sheet -->
   <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="modal-panel" id="modalCard">
+    <div class="modal-panel" id="modalPanel">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="modal-head">
-        <h2 id="modalTitle">Add item</h2>
-        <button class="icon-btn" id="closeModalBtn" aria-label="Close dialog">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <h2 id="modalTitle">Add</h2>
+        <button class="icon-btn" id="closeModalBtn" type="button" aria-label="Close dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
         </button>
       </div>
       <div class="modal-body" id="modalBody"></div>
     </div>
   </div>
 
-  <!-- Toast Stack -->
+  <!-- Toast Notifications -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <!-- Hidden JSON Import -->
   <input type="file" id="importFileInput" accept="application/json" class="hidden" />
 
   <script src="store.js"></script>
-  <script src="autopilot.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

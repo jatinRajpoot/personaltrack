@@ -6,9 +6,12 @@
   "scripts": {
     "start": "node server.js",
     "open": "node server.js --open",
-    "test": "node tests/smoke.test.js"
+    "test": "node tests/smoke.test.js && node --test tests/merge.test.js tests/concurrency.test.js tests/auth-and-api.test.js tests/sw.test.js"
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }
