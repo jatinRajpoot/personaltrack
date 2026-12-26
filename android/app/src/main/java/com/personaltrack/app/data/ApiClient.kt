@@ -48,13 +48,16 @@ class ApiClient {
         }
     }
 
-    private fun buildReq(baseUrl: String, path: String, token: String?): Request.Builder {
+    private fun buildReq(baseUrl: String, path: String, token: String?, activeUser: String? = null): Request.Builder {
         val b = Request.Builder()
             .url("${normalizeBaseUrl(baseUrl)}$path")
             .header("X-PT-Client", "android")
             .header("Cache-Control", "no-store")
         if (!token.isNullOrBlank()) {
             b.header("X-Session-Token", token)
+        }
+        if (activeUser == "me" || activeUser == "her") {
+            b.header("X-Active-User", activeUser)
         }
         return b
     }
@@ -151,8 +154,8 @@ class ApiClient {
         }
     }
 
-    fun getVersion(baseUrl: String, token: String): VersionResult {
-        val req = buildReq(baseUrl, "/api/state/version", token).get().build()
+    fun getVersion(baseUrl: String, token: String, activeUser: String? = null): VersionResult {
+        val req = buildReq(baseUrl, "/api/state/version", token, activeUser).get().build()
         client.newCall(req).execute().use { res ->
             if (res.code == 401) throw UnauthorizedException()
             val body = res.body?.string().orEmpty()
@@ -166,8 +169,8 @@ class ApiClient {
         }
     }
 
-    fun getState(baseUrl: String, token: String): AppState? {
-        val req = buildReq(baseUrl, "/api/state", token).get().build()
+    fun getState(baseUrl: String, token: String, activeUser: String? = null): AppState? {
+        val req = buildReq(baseUrl, "/api/state", token, activeUser).get().build()
         client.newCall(req).execute().use { res ->
             if (res.code == 401) throw UnauthorizedException()
             val body = res.body?.string().orEmpty()
@@ -178,12 +181,12 @@ class ApiClient {
         }
     }
 
-    fun putState(baseUrl: String, token: String, state: AppState, baseRevision: Int): PutStateResult {
+    fun putState(baseUrl: String, token: String, state: AppState, baseRevision: Int, activeUser: String? = null): PutStateResult {
         val envelope = JSONObject().apply {
             put("state", StateJson.toJson(state))
             put("baseRevision", baseRevision)
         }.toString()
-        val req = buildReq(baseUrl, "/api/state", token)
+        val req = buildReq(baseUrl, "/api/state", token, activeUser)
             .header("X-Base-Revision", baseRevision.toString())
             .put(envelope.toRequestBody(jsonMedia))
             .build()
@@ -202,9 +205,12 @@ class ApiClient {
         }
     }
 
-    fun markNotificationsRead(baseUrl: String, token: String): Int {
-        val req = buildReq(baseUrl, "/api/notifications/read", token)
-            .post("{}".toRequestBody(jsonMedia))
+    fun markNotificationsRead(baseUrl: String, token: String, activeUser: String? = null): Int {
+        val payload = JSONObject().apply {
+            if (activeUser == "me" || activeUser == "her") put("userId", activeUser)
+        }.toString()
+        val req = buildReq(baseUrl, "/api/notifications/read", token, activeUser)
+            .post(payload.toRequestBody(jsonMedia))
             .build()
         client.newCall(req).execute().use { res ->
             if (res.code == 401) throw UnauthorizedException()
@@ -225,11 +231,11 @@ class ApiClient {
         }
     }
 
-    fun sendCheer(baseUrl: String, token: String, message: String = "") {
+    fun sendCheer(baseUrl: String, token: String, message: String = "", activeUser: String? = null) {
         val payload = JSONObject().apply {
             if (message.isNotBlank()) put("message", message.trim())
         }.toString()
-        val req = buildReq(baseUrl, "/api/cheer", token)
+        val req = buildReq(baseUrl, "/api/cheer", token, activeUser)
             .post(payload.toRequestBody(jsonMedia))
             .build()
         client.newCall(req).execute().use { res ->
@@ -238,8 +244,8 @@ class ApiClient {
         }
     }
 
-    fun notifyPartnerUpdate(baseUrl: String, token: String) {
-        val req = buildReq(baseUrl, "/api/app-update/notify", token)
+    fun notifyPartnerUpdate(baseUrl: String, token: String, activeUser: String? = null) {
+        val req = buildReq(baseUrl, "/api/app-update/notify", token, activeUser)
             .post("{}".toRequestBody(jsonMedia))
             .build()
         client.newCall(req).execute().use { res ->

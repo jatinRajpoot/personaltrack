@@ -635,6 +635,7 @@ object StudioSheets {
         p: StudioPalette,
         repo: SyncRepository,
         state: AppState,
+        onDefaultWorkspaceChange: (String) -> Unit = {},
         onSaveSettings: (theme: String, currency: String, timezone: String, notif: NotificationSettings) -> Unit,
         onServerBackup: () -> Unit,
         onCheckUpdate: () -> Unit = {},
@@ -642,6 +643,7 @@ object StudioSheets {
         onShareApk: () -> Unit = {},
         onSignOut: () -> Unit
     ) {
+        var defaultWs = repo.effectiveUserId()
         var theme = state.settings.theme
         var currency = state.settings.currency
         var timezone = state.settings.timezone
@@ -668,8 +670,31 @@ object StudioSheets {
         ctx.showStudioSheet(
             "Settings & Reminders",
             p,
-            subtitle = "Signed in as ${state.memberName(repo.signedInUserId())}"
+            subtitle = "Default on this phone: ${state.memberName(defaultWs)}"
         ) { body, dialog ->
+            body.addView(ctx.makeFieldLabel("DEFAULT WORKSPACE (THIS DEVICE)", p))
+            body.addView(
+                ctx.makeText(
+                    "Choose which workspace opens by default on this phone. Saved locally here — even if you both share one sign-in.",
+                    11.5f,
+                    p.text2
+                ).apply { setPadding(ctx.dp(2), 0, ctx.dp(2), ctx.dp(8)) }
+            )
+            body.addView(
+                makeChipGroup(
+                    ctx,
+                    p,
+                    listOf("me" to state.memberName("me"), "her" to state.memberName("her")),
+                    defaultWs
+                ) { chosen ->
+                    defaultWs = chosen
+                    onDefaultWorkspaceChange(chosen)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = ctx.dp(10)
+                }
+            )
+
             body.addView(ctx.makeFieldLabel("NOTIFICATIONS", p))
             body.addView(
                 makeSwitchRow("Enable notifications", "Daily habits, due tasks & partner alerts", notif.enabled) {

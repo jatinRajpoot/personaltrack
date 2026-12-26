@@ -26,7 +26,7 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 when (intent.action) {
                     ACTION_MARK_HABIT_DONE -> {
-                        val memberId = intent.getStringExtra(NotificationHelper.EXTRA_MEMBER_ID) ?: repo.signedInUserId()
+                        val memberId = intent.getStringExtra(NotificationHelper.EXTRA_MEMBER_ID) ?: repo.effectiveUserId()
                         val habitId = intent.getStringExtra(NotificationHelper.EXTRA_HABIT_ID) ?: return@launch
                         val notifId = intent.getIntExtra(NotificationHelper.EXTRA_NOTIF_ID, -1)
                         val today = DateUtil.todayKey(repo.currentStateSnapshot().settings.timezone)
@@ -42,7 +42,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         // Refresh briefly if online so we don't notify for a habit already checked on laptop!
                         repo.pollVersionAndSync(forceFullPull = false, notifyNewActivity = false)
                         val state = repo.currentStateSnapshot()
-                        val uid = repo.signedInUserId()
+                        val uid = repo.effectiveUserId()
                         val habitId = intent.getStringExtra(NotificationHelper.EXTRA_HABIT_ID) ?: return@launch
                         val today = DateUtil.todayKey(state.settings.timezone)
                         val habit = state.member(uid).habits.find { it.id == habitId }
@@ -60,7 +60,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     ACTION_DIGEST_REMINDER -> {
                         repo.pollVersionAndSync(forceFullPull = false, notifyNewActivity = true)
                         val state = repo.currentStateSnapshot()
-                        val uid = repo.signedInUserId()
+                        val uid = repo.effectiveUserId()
                         val slot = intent.getStringExtra("slot") ?: "morning"
                         val today = DateUtil.todayKey(state.settings.timezone)
                         val notif = state.settings.notifications

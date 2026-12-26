@@ -54,6 +54,22 @@ class SyncRepository(context: Context) {
 
     fun signedInUserId(): String = if (prefs.getString("user_id", "me") == "her") "her" else "me"
 
+    fun defaultWorkspace(): String? {
+        val saved = prefs.getString("default_workspace", null)
+        return if (saved == "me" || saved == "her") saved else null
+    }
+
+    fun effectiveUserId(): String = defaultWorkspace() ?: signedInUserId()
+
+    fun setDefaultWorkspace(uid: String) {
+        val normalized = if (uid == "her") "her" else "me"
+        prefs.edit().putString("default_workspace", normalized).apply()
+        if (isAuthenticated()) {
+            ReminderScheduler.scheduleAll(appCtx, _state.value, normalized)
+        }
+        TodayWidgetProvider.refreshAll(appCtx)
+    }
+
     fun isAuthenticated(): Boolean = sessionToken().isNotBlank()
 
     fun isDirtyOffline(): Boolean = prefs.getBoolean("dirty_offline", false)
@@ -151,7 +167,7 @@ class SyncRepository(context: Context) {
                 writeDiskStateAtomic(updated)
                 setDirtyOffline(true)
                 _syncStatus.value = SyncStatus.SAVING
-                ReminderScheduler.scheduleAll(appCtx, updated, signedInUserId())
+                ReminderScheduler.scheduleAll(appCtx, updated, effectiveUserId())
             }
             flushNow()
         }
@@ -170,7 +186,7 @@ class SyncRepository(context: Context) {
                 writeDiskStateAtomic(updated)
                 setDirtyOffline(true)
                 _syncStatus.value = SyncStatus.SAVING
-                ReminderScheduler.scheduleAll(appCtx, updated, signedInUserId())
+                ReminderScheduler.scheduleAll(appCtx, updated, effectiveUserId())
             }
             if (immediate) {
                 flushNow()
@@ -193,7 +209,7 @@ class SyncRepository(context: Context) {
             _state.value = updated
             writeDiskStateAtomic(updated)
             setDirtyOffline(true)
-            ReminderScheduler.scheduleAll(appCtx, updated, signedInUserId())
+            ReminderScheduler.scheduleAll(appCtx, updated, effectiveUserId())
         }
         return flushNow()
     }
@@ -214,7 +230,7 @@ class SyncRepository(context: Context) {
             }
 
             try {
-                val res = api.putState(serverUrl(), sessionToken(), snapshot, baseRev)
+                val res = api.putState(serverUrl(), sessionToken(), snapshot, baseRev, effectiveUserId())
                 var needReflush = false
                 mutex.withLock {
                     setRevision(res.revision)
@@ -235,7 +251,7 @@ class SyncRepository(context: Context) {
                     setDirtyOffline(needReflush)
                     _syncStatus.value = if (needReflush) SyncStatus.SAVING else SyncStatus.SYNCED
                     handleNewActivityAlerts(nextState, notify = true)
-                    ReminderScheduler.scheduleAll(appCtx, nextState, signedInUserId())
+                    ReminderScheduler.scheduleAll(appCtx, nextState, effectiveUserId())
                 }
                 if (!needReflush) return true
             } catch (_: UnauthorizedException) {
@@ -262,7 +278,7 @@ class SyncRepository(context: Context) {
 
             return@withLock try {
                 if (!forceFullPull) {
-                    val ver = api.getVersion(serverUrl(), sessionToken())
+                    val ver = api.getVersion(serverUrl(), sessionToken(), effectiveUserId())
                     if (ver.revision <= lastKnownRevision()) {
                         _syncStatus.value = SyncStatus.SYNCED
                         return@withLock true
@@ -282,7 +298,7 @@ class SyncRepository(context: Context) {
 
     private suspend fun pullAndReconcileLocked(notifyNewActivity: Boolean): Boolean {
         val startSeq = mutationSeq
-        val remote = api.getState(serverUrl(), sessionToken())
+        val remote = api.getState(serverUrl(), sessionToken(), effectiveUserId())
         if (remote == null) {
             _syncStatus.value = SyncStatus.SYNCED
             TodayWidgetProvider.refreshAll(appCtx)
@@ -303,7 +319,7 @@ class SyncRepository(context: Context) {
             writeDiskStateAtomic(finalState)
             _syncStatus.value = if (shouldFlushAfter) SyncStatus.SAVING else SyncStatus.SYNCED
             handleNewActivityAlerts(finalState, notify = notifyNewActivity)
-            ReminderScheduler.scheduleAll(appCtx, finalState, signedInUserId())
+            ReminderScheduler.scheduleAll(appCtx, finalState, effectiveUserId())
         }
         if (shouldFlushAfter) {
             return flushNowLocked()
@@ -312,7 +328,7 @@ class SyncRepository(context: Context) {
     }
 
     suspend fun markAllNotificationsRead(): Unit = withContext(Dispatchers.IO) {
-        val uid = signedInUserId()
+        val uid = effectiveUserId()
         mutex.withLock {
             val copy = _state.value.deepCopy()
             for (i in copy.activity.indices) {
@@ -323,7 +339,7 @@ class SyncRepository(context: Context) {
             writeDiskStateAtomic(copy)
         }
         try {
-            val rev = api.markNotificationsRead(serverUrl(), sessionToken())
+            val rev = api.markNotificationsRead(serverUrl(), sessionToken(), uid)
             if (rev > lastKnownRevision()) {
                 setRevision(rev)
                 mutex.withLock {
@@ -352,7 +368,7 @@ class SyncRepository(context: Context) {
     suspend fun sendPartnerCheer(message: String = ""): Boolean = withContext(Dispatchers.IO) {
         if (!isAuthenticated()) return@withContext false
         return@withContext try {
-            api.sendCheer(serverUrl(), sessionToken(), message)
+            api.sendCheer(serverUrl(), sessionToken(), message, effectiveUserId())
             true
         } catch (_: Exception) {
             false
@@ -362,7 +378,7 @@ class SyncRepository(context: Context) {
     suspend fun notifyPartnerUpdate(): Boolean = withContext(Dispatchers.IO) {
         if (!isAuthenticated()) return@withContext false
         return@withContext try {
-            api.notifyPartnerUpdate(serverUrl(), sessionToken())
+            api.notifyPartnerUpdate(serverUrl(), sessionToken(), effectiveUserId())
             true
         } catch (_: Exception) {
             false
@@ -370,7 +386,7 @@ class SyncRepository(context: Context) {
     }
 
     private fun handleNewActivityAlerts(state: AppState, notify: Boolean) {
-        val uid = signedInUserId()
+        val uid = effectiveUserId()
         val stored = prefs.getStringSet("seen_activity_ids", null)
         val allIds = state.activity.map { it.id }.toSet()
 

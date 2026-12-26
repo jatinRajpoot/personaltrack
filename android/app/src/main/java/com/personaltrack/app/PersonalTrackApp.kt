@@ -14,7 +14,7 @@ class PersonalTrackApp : Application() {
         NotificationHelper.ensureChannels(this)
         repo = SyncRepository(this)
         if (repo.isAuthenticated()) {
-            ReminderScheduler.scheduleAll(this, repo.currentStateSnapshot(), repo.signedInUserId())
+            ReminderScheduler.scheduleAll(this, repo.currentStateSnapshot(), repo.effectiveUserId())
         }
     }
 }

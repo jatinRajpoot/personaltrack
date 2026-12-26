@@ -163,7 +163,7 @@ class TodayWidgetProvider : AppWidgetProvider() {
             }
 
             val state = repo.currentStateSnapshot()
-            val uid = repo.signedInUserId()
+            val uid = repo.effectiveUserId()
             val today = DateUtil.todayKey(state.settings.timezone)
             val dateLabel = DateUtil.formatShortDate(today)
             val memberName = state.memberName(uid).ifBlank { "PersonalTrack" }

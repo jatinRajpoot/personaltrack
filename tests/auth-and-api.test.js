@@ -698,4 +698,65 @@ describe('Server auth, update-account, malformed input & notification diffing', 
       await ctx.close();
     }
   });
+
+  it('honors X-Active-User header so a shared single sign-in works independently per device default workspace', async () => {
+    const ctx = await startTempServer();
+    try {
+      const setupRes = await fetch(`${ctx.baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          me: { name: 'Jatin', username: 'jatin', password: 'jatin-password' },
+          her: { name: 'Bharti', username: 'bharti', password: 'bharti-password' },
+        }),
+      });
+      // Single shared session (signed in as 'me')
+      const sharedCookie = setupRes.headers.get('set-cookie').split(';')[0];
+
+      // Device B has default workspace set to 'her' and sends a cheer using the shared login
+      const cheerRes = await fetch(`${ctx.baseUrl}/api/cheer`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: sharedCookie,
+          'X-Active-User': 'her',
+        },
+        body: JSON.stringify({ message: 'Go Jatin!' }),
+      });
+      assert.equal(cheerRes.status, 200);
+      const cheerJson = await cheerRes.json();
+      assert.equal(cheerJson.event.actorId, 'her');
+      assert.equal(cheerJson.event.targetId, 'me');
+
+      // Device A (default 'me') sees 1 unread; Device B (default 'her') sees 0 unread
+      const verMe = await (
+        await fetch(`${ctx.baseUrl}/api/state/version`, {
+          headers: { Cookie: sharedCookie, 'X-Active-User': 'me' },
+        })
+      ).json();
+      const verHer = await (
+        await fetch(`${ctx.baseUrl}/api/state/version`, {
+          headers: { Cookie: sharedCookie, 'X-Active-User': 'her' },
+        })
+      ).json();
+      assert.equal(verMe.unreadCount, 1);
+      assert.equal(verHer.unreadCount, 0);
+
+      // Device A marks read as 'me'
+      const readRes = await (
+        await fetch(`${ctx.baseUrl}/api/notifications/read`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: sharedCookie,
+            'X-Active-User': 'me',
+          },
+          body: JSON.stringify({ userId: 'me' }),
+        })
+      ).json();
+      assert.equal(readRes.unreadCount, 0);
+    } finally {
+      await ctx.close();
+    }
+  });
 });

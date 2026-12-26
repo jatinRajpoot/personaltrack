@@ -1,9 +1,9 @@
 {
-  "versionCode": 6,
-  "versionName": "3.0.1",
+  "versionCode": 7,
+  "versionName": "3.1.0",
   "downloadUrl": "/updates/PersonalTrack-latest.apk",
-  "sha256": "c0dba26c0c2bf6247277a1f054992779ce2e34a918ec299832cfaf4b44682f37",
+  "sha256": "848bf4c5c022172f5b3b314391968f778e33d79ebd301c33251803f8d72816f5",
   "mandatory": false,
-  "publishedAt": "2026-12-26T08:44:30.514Z",
-  "releaseNotes": "UI polish pass: centered bottom dock labels, week strip & KPI numbers, soft diffused card shadows, unclipped floating dock & FAB, refined Wishlist icons, and cleaner habit & quick-add rows."
+  "publishedAt": "2026-12-26T09:09:00.913Z",
+  "releaseNotes": "Per-device Default Workspace: set your own default workspace on each phone or browser (in Settings or by long-pressing a name in the top bar) even when sharing a single sign-in — including independent reminders, alerts, cheers, and Today widget."
 }

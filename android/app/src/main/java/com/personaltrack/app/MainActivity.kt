@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         repo = (application as PersonalTrackApp).repo
-        activeMember = repo.signedInUserId()
+        activeMember = repo.effectiveUserId()
         quickAssignTo = activeMember
         handleIntentTab(intent)
 
@@ -375,8 +375,8 @@ class MainActivity : ComponentActivity() {
                 signBtn.text = "Signing in…"
                 lifecycleScope.launch {
                     try {
-                        val res = repo.login(srv, u, pw)
-                        activeMember = res.user.id
+                        repo.login(srv, u, pw)
+                        activeMember = repo.effectiveUserId()
                         quickAssignTo = activeMember
                         startForegroundPoller()
                         renderMainShell()
@@ -411,12 +411,12 @@ class MainActivity : ComponentActivity() {
                 createBtn.text = "Creating…"
                 lifecycleScope.launch {
                     try {
-                        val res = repo.setup(
+                        repo.setup(
                             urlInput.text.toString().trim(),
                             meName.text.toString(), meUser.text.toString(), mePass.text.toString(),
                             herName.text.toString(), herUser.text.toString(), herPass.text.toString()
                         )
-                        activeMember = res.user.id
+                        activeMember = repo.effectiveUserId()
                         quickAssignTo = activeMember
                         startForegroundPoller()
                         renderMainShell()
@@ -527,6 +527,19 @@ class MainActivity : ComponentActivity() {
                         renderMainShell()
                     }
                 }
+                setOnLongClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    repo.setDefaultWorkspace(uid)
+                    activeMember = uid
+                    quickAssignTo = uid
+                    renderMainShell()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "${state.memberName(uid)}'s workspace set as default on this phone",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    true
+                }
             }
             val avColor = if (uid == "her") p.her else p.me
             val avatar = makeText(initial, 10f, Color.WHITE, bold = true).apply {
@@ -562,7 +575,7 @@ class MainActivity : ComponentActivity() {
         topBar.addView(syncBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(7) })
 
         // Bell Icon Circle + Quiet Dot
-        val signedUid = repo.signedInUserId()
+        val signedUid = repo.effectiveUserId()
         val notifCount = state.unreadActivityCount(signedUid) + state.overdueWorkCount(signedUid, lastTodayKey)
         val bellWrap = FrameLayout(this).apply {
             clipChildren = false
@@ -806,7 +819,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildTopNotificationPill(container: LinearLayout, state: AppState, p: StudioPalette) {
-        val signedUid = repo.signedInUserId()
+        val signedUid = repo.effectiveUserId()
         val partnerId = if (activeMember == "her") "me" else "her"
         val latestUnread = state.activity.firstOrNull { ev ->
             val relevant = ev.targetId == signedUid || ev.targetId == "both"
@@ -1185,7 +1198,7 @@ class MainActivity : ComponentActivity() {
             bottomMargin = dp(10)
         })
 
-        val otherPartnerName = state.memberName(if (repo.signedInUserId() == "her") "me" else "her")
+        val otherPartnerName = state.memberName(if (repo.effectiveUserId() == "her") "me" else "her")
         val cheerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2256,7 +2269,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openNotificationsSheet() {
         val p = StudioTheme.palette(currentState.settings.theme, activeMember)
-        val uid = repo.signedInUserId()
+        val uid = repo.effectiveUserId()
         StudioSheets.showNotificationsSheet(
             this, p, currentState, uid,
             onMarkHabitDone = { habitId ->
@@ -2327,6 +2340,17 @@ class MainActivity : ComponentActivity() {
         val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         StudioSheets.showSettingsSheet(
             this, p, repo, currentState,
+            onDefaultWorkspaceChange = { chosen ->
+                repo.setDefaultWorkspace(chosen)
+                activeMember = chosen
+                quickAssignTo = chosen
+                renderMainShell()
+                Toast.makeText(
+                    this,
+                    "${currentState.memberName(chosen)}'s workspace set as default on this phone",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
             onSaveSettings = { theme, currency, timezone, notif ->
                 repo.updateSettings(theme, currency, timezone, notif)
                 Toast.makeText(this, "Settings & reminders saved", Toast.LENGTH_SHORT).show()

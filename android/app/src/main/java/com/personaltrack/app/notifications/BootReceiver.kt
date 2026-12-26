@@ -12,7 +12,7 @@ class BootReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val app = context.applicationContext as? PersonalTrackApp ?: return
             if (app.repo.isAuthenticated()) {
-                ReminderScheduler.scheduleAll(context, app.repo.currentStateSnapshot(), app.repo.signedInUserId())
+                ReminderScheduler.scheduleAll(context, app.repo.currentStateSnapshot(), app.repo.effectiveUserId())
             }
             TodayWidgetProvider.refreshAll(context)
         }

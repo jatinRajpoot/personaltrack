@@ -688,12 +688,15 @@ function createServer(options = {}) {
 
       // ---- PROTECTED API ENDPOINTS ----
       let activeSession = null;
+      let effectiveUserId = null;
       if (urlPath.startsWith('/api/')) {
         const authCheck = await getSessionUser(req);
         if (!authCheck.allowed) {
           return sendJson(res, 401, { ok: false, error: 'Sign in required' });
         }
         activeSession = authCheck.session;
+        const headerUser = String(req.headers['x-active-user'] || '').trim().toLowerCase();
+        effectiveUserId = (headerUser === 'me' || headerUser === 'her') ? headerUser : activeSession.id;
       }
 
       if (urlPath === '/api/state/version' && method === 'GET') {
@@ -703,7 +706,7 @@ function createServer(options = {}) {
           ok: true,
           revision: (normalized && normalized.meta && normalized.meta.revision) || 0,
           updatedAt: (normalized && normalized.meta && normalized.meta.updatedAt) || null,
-          unreadCount: normalized ? store.getUnreadActivityCount(normalized, activeSession.id) : 0,
+          unreadCount: normalized ? store.getUnreadActivityCount(normalized, effectiveUserId) : 0,
           serverTime: new Date().toISOString(),
         });
       }
@@ -714,7 +717,7 @@ function createServer(options = {}) {
         return sendJson(res, 200, {
           ok: true,
           revision: state.meta.revision || 0,
-          ...buildNotificationDigest(state, activeSession.id),
+          ...buildNotificationDigest(state, effectiveUserId),
         });
       }
 
@@ -732,7 +735,8 @@ function createServer(options = {}) {
           }
         }
         const ids = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
-        const uid = activeSession.id;
+        const bodyUser = String(body.userId || '').trim().toLowerCase();
+        const uid = (bodyUser === 'me' || bodyUser === 'her') ? bodyUser : effectiveUserId;
 
         const outcome = await storage.updateJson(STATE_OBJECT, (existing) => {
           if (!existing) return { data: store.createStarterState(), write: false, changed: false };
@@ -769,7 +773,7 @@ function createServer(options = {}) {
         return sendJson(res, 200, {
           empty: false,
           state: normalized,
-          unreadCount: store.getUnreadActivityCount(normalized, activeSession.id),
+          unreadCount: store.getUnreadActivityCount(normalized, effectiveUserId),
         });
       }
 
@@ -803,7 +807,7 @@ function createServer(options = {}) {
           baseRevision = null;
         }
 
-        const actorId = activeSession.id;
+        const actorId = effectiveUserId;
         let generatedEvents = [];
 
         const outcome = await storage.updateJson(STATE_OBJECT, (existing) => {
@@ -867,7 +871,7 @@ function createServer(options = {}) {
             return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
           }
         }
-        const actorId = activeSession.id;
+        const actorId = effectiveUserId;
         const targetId = actorId === 'her' ? 'me' : 'her';
         const customMsg = String(body.message || '').trim().slice(0, 160);
         let createdEvent = null;
@@ -908,7 +912,7 @@ function createServer(options = {}) {
 
       if (urlPath === '/api/app-update/notify' && method === 'POST') {
         const manifest = readAppUpdateManifest();
-        const actorId = activeSession.id;
+        const actorId = effectiveUserId;
         const targetId = actorId === 'her' ? 'me' : 'her';
         const verLabel = manifest.versionName ? `v${manifest.versionName}` : 'a new version';
         let createdEvent = null;

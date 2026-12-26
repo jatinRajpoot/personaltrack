@@ -13,6 +13,7 @@
   const OFFLINE_CACHE_KEY = 'pt_cached_state_v3';
   const OFFLINE_AUTH_KEY = 'pt_cached_auth_v3';
   const NOTIF_FIRED_KEY = 'pt_notif_fired_v1';
+  const DEFAULT_WORKSPACE_KEY = 'pt_default_workspace_v1';
   const SAVE_DEBOUNCE_MS = 280;
 
   const app = {
@@ -87,6 +88,31 @@
 
   function signedInUserId() {
     return app.auth.user && app.auth.user.id === 'her' ? 'her' : 'me';
+  }
+
+  function getDefaultWorkspace() {
+    try {
+      const saved = localStorage.getItem(DEFAULT_WORKSPACE_KEY);
+      return saved === 'me' || saved === 'her' ? saved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function deviceUserId() {
+    return getDefaultWorkspace() || signedInUserId();
+  }
+
+  function setDefaultWorkspace(id) {
+    const next = id === 'her' ? 'her' : 'me';
+    try {
+      localStorage.setItem(DEFAULT_WORKSPACE_KEY, next);
+    } catch { /* ignore */ }
+    app.ui.activeMember = next;
+    app.ui.quickAssignTo = next;
+    renderChrome();
+    renderView();
+    return next;
   }
 
   function currentUserId() {
@@ -984,7 +1010,7 @@
     if (!cfg.enabled || getNotificationPermission() !== 'granted') return;
 
     const nowHHMM = currentClockHHMM();
-    const uid = signedInUserId();
+    const uid = deviceUserId();
     const fired = readFiredNotifMap();
     const member = store.getMember(app.state, uid);
     const habits = Array.isArray(member.habits) ? member.habits : [];
@@ -1056,7 +1082,7 @@
   }
 
   function notifyIncomingPartnerActivity(state) {
-    const uid = signedInUserId();
+    const uid = deviceUserId();
     const list = Array.isArray(state && state.activity) ? state.activity : [];
     if (!app.notif.initializedActivity) {
       for (const ev of list) app.notif.knownActivityIds.add(ev.id);
@@ -1180,6 +1206,7 @@
             headers: {
               'Content-Type': 'application/json',
               'X-Base-Revision': String(baseRevision),
+              'X-Active-User': deviceUserId(),
             },
             body: snapshot,
             keepalive: Boolean(options.keepalive),
@@ -1242,7 +1269,10 @@
 
   async function fetchRemoteState(options = {}) {
     const startSeq = app.sync.mutationSeq;
-    const res = await fetch('/api/state', { cache: 'no-store' });
+    const res = await fetch('/api/state', {
+      cache: 'no-store',
+      headers: { 'X-Active-User': deviceUserId() },
+    });
     if (res.status === 401) {
       app.auth.authenticated = false;
       showAuthGate();
@@ -1299,7 +1329,10 @@
     if (!manual && app.modal.open) return;
 
     try {
-      const res = await fetch('/api/state/version', { cache: 'no-store' });
+      const res = await fetch('/api/state/version', {
+        cache: 'no-store',
+        headers: { 'X-Active-User': deviceUserId() },
+      });
       if (res.status === 401) {
         app.auth.authenticated = false;
         showAuthGate();
@@ -1477,7 +1510,7 @@
           app.auth.authenticated = true;
           app.auth.user = data.user;
           app.auth.accounts = data.accounts || [];
-          app.ui.activeMember = data.user.id === 'her' ? 'her' : 'me';
+          app.ui.activeMember = deviceUserId();
           app.ui.quickAssignTo = app.ui.activeMember;
           saveOfflineAuthCache();
           await enterWorkspace();
@@ -1553,7 +1586,7 @@
         app.auth.authenticated = true;
         app.auth.user = data.user;
         app.auth.accounts = data.accounts || [];
-        app.ui.activeMember = data.user.id === 'her' ? 'her' : 'me';
+        app.ui.activeMember = deviceUserId();
         app.ui.quickAssignTo = app.ui.activeMember;
         saveOfflineAuthCache();
         await enterWorkspace();
@@ -1596,13 +1629,16 @@
 
     const topMe = $('topUserMe');
     const topHer = $('topUserHer');
+    const defId = deviceUserId();
     if (topMe) {
       topMe.classList.toggle('active', activeId === 'me');
       topMe.setAttribute('aria-pressed', activeId === 'me' ? 'true' : 'false');
+      topMe.title = defId === 'me' ? `${meName} (Default on this device)` : `Switch to ${meName}`;
     }
     if (topHer) {
       topHer.classList.toggle('active', activeId === 'her');
       topHer.setAttribute('aria-pressed', activeId === 'her' ? 'true' : 'false');
+      topHer.title = defId === 'her' ? `${herName} (Default on this device)` : `Switch to ${herName}`;
     }
     if ($('topUserNameMe')) $('topUserNameMe').textContent = meName;
     if ($('topUserNameHer')) $('topUserNameHer').textContent = herName;
@@ -1624,7 +1660,7 @@
       badgeMob.classList.toggle('hidden', activeCount === 0);
     }
 
-    const uid = signedInUserId();
+    const uid = deviceUserId();
     const today = todayKey();
     const unreadAct = store.getUnreadActivityCount(app.state, uid);
     const overdueMine = (app.state.workItems || []).filter(
@@ -3680,7 +3716,7 @@
   }
 
   function openNotificationsModal() {
-    const uid = signedInUserId();
+    const uid = deviceUserId();
     const today = todayKey();
     const perm = getNotificationPermission();
     const member = store.getMember(app.state, uid);
@@ -3815,8 +3851,11 @@
             try {
               const res = await fetch('/api/notifications/read', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({}),
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Active-User': uid,
+                },
+                body: JSON.stringify({ userId: uid }),
               });
               if (res.ok) {
                 const data = await res.json();
@@ -3881,6 +3920,28 @@
     const tzChoices = [...new Set([timezone, ...TIMEZONES])];
     const notif = getNotifSettings();
     const perm = getNotificationPermission();
+    const defaultWs = deviceUserId();
+
+    const defaultWorkspaceCard = `
+      <div class="settings-section">
+        <div class="settings-section-title">Default Workspace (This Device)</div>
+        <div class="default-ws-sub">Choose which workspace opens by default on this device — saved locally, so you and your partner can share one sign-in and each keep your own default.</div>
+        <div class="default-ws-grid" id="defaultWsGrid">
+          ${[meAcc, herAcc].map((acc) => {
+            const isDef = defaultWs === acc.id;
+            return `
+              <button type="button" class="default-ws-btn ${isDef ? 'active' : ''} is-${acc.id}" data-default-ws="${acc.id}" aria-pressed="${isDef ? 'true' : 'false'}">
+                <span class="avatar-xs ${acc.id === 'her' ? 'avatar-her' : 'avatar-me'}">${esc(initial(acc.name))}</span>
+                <span class="default-ws-info">
+                  <span class="default-ws-name">${esc(acc.name)}</span>
+                  <span class="default-ws-tag">${isDef ? 'Default on this device' : 'Set as default'}</span>
+                </span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
 
     const accountCard = (acc) => `
       <form class="settings-section" data-account-form="${acc.id}">
@@ -3912,6 +3973,7 @@
 
     const html = `
       <div class="form-stack">
+        ${defaultWorkspaceCard}
         ${accountCard(meAcc)}
         ${accountCard(herAcc)}
 
@@ -4028,6 +4090,21 @@
       wide: true,
       autoFocus: false,
       onMount: (bodyEl) => {
+        bodyEl.querySelectorAll('[data-default-ws]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const chosen = btn.dataset.defaultWs === 'her' ? 'her' : 'me';
+            setDefaultWorkspace(chosen);
+            bodyEl.querySelectorAll('[data-default-ws]').forEach((other) => {
+              const isSelected = other.dataset.defaultWs === chosen;
+              other.classList.toggle('active', isSelected);
+              other.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+              const tag = other.querySelector('.default-ws-tag');
+              if (tag) tag.textContent = isSelected ? 'Default on this device' : 'Set as default';
+            });
+            showToast(`${memberName(chosen)}'s workspace set as default on this device`);
+          });
+        });
+
         bodyEl.querySelectorAll('[data-account-form]').forEach((form) => {
           form.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -4467,7 +4544,7 @@
       }
 
       if (app.auth.authenticated && app.auth.user) {
-        app.ui.activeMember = app.auth.user.id === 'her' ? 'her' : 'me';
+        app.ui.activeMember = deviceUserId();
         app.ui.quickAssignTo = app.ui.activeMember;
         saveOfflineAuthCache();
         await enterWorkspace();
@@ -4487,7 +4564,7 @@
           app.sync.revision = Number(cachedAuth.revision) || (cached.meta && cached.meta.revision) || 0;
           app.sync.dirtyOffline = Boolean(cachedAuth.dirtyOffline);
           if (app.auth.user && app.auth.user.id) {
-            app.ui.activeMember = app.auth.user.id === 'her' ? 'her' : 'me';
+            app.ui.activeMember = deviceUserId();
             app.ui.quickAssignTo = app.ui.activeMember;
           }
         }

@@ -2724,6 +2724,72 @@ a {
   flex-wrap: wrap;
 }
 
+.default-ws-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+  margin: -4px 0 12px;
+}
+
+.default-ws-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.default-ws-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.default-ws-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.default-ws-btn.active.is-me {
+  border-color: var(--accent-me, var(--accent));
+  box-shadow: 0 0 0 1px var(--accent-me, var(--accent));
+}
+
+.default-ws-btn.active.is-her {
+  border-color: var(--accent-her, var(--her));
+  box-shadow: 0 0 0 1px var(--accent-her, var(--her));
+}
+
+.default-ws-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.default-ws-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.default-ws-tag {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.default-ws-btn.active .default-ws-tag {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
 /* ---- AUTH SCREEN ---- */
 .auth-gate {
   min-height: 100vh;
