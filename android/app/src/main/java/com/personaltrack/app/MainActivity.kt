@@ -20,6 +20,7 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -48,6 +49,7 @@ import com.personaltrack.app.ui.StudioIconView
 import com.personaltrack.app.ui.StudioPalette
 import com.personaltrack.app.ui.StudioSheets
 import com.personaltrack.app.ui.StudioTheme
+import com.personaltrack.app.ui.applySoftShadow
 import com.personaltrack.app.ui.circleBg
 import com.personaltrack.app.ui.dp
 import com.personaltrack.app.ui.liquidGlassBg
@@ -477,21 +479,29 @@ class MainActivity : ComponentActivity() {
         if (selectedHabitDay.isEmpty()) selectedHabitDay = today
 
         rootFrame.removeAllViews()
+        rootFrame.clipChildren = false
+        rootFrame.clipToPadding = false
         rootFrame.background = topGlowBg(p.bgTopGlow, p.bg)
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
         }
 
         // ---- TOP HEADER BAR (Ultra-Clean Segmented Switcher + Quiet Icon Pills) ----
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(16), dp(12), dp(16), dp(8))
         }
 
         val switcher = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
             background = roundBg(p.surface2, 99)
             setPadding(dp(3), dp(3), dp(3), dp(3))
         }
@@ -507,7 +517,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     rippleRoundBg(Color.TRANSPARENT, p.ripple, 99)
                 }
-                if (selected && !p.isDark) elevation = dp(2).toFloat()
+                if (selected && !p.isDark) applySoftShadow(3f, p)
                 setPadding(dp(5), dp(4), dp(11), dp(4))
                 setOnClickListener {
                     if (activeMember != uid) {
@@ -526,7 +536,8 @@ class MainActivity : ComponentActivity() {
             chipRow.addView(avatar, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) })
             chipRow.addView(makeText(name, 12.5f, if (selected) p.text else p.text2, bold = true).apply {
                 isSingleLine = true
-            })
+                gravity = Gravity.CENTER_VERTICAL
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             switcher.addView(chipRow)
         }
         topBar.addView(switcher)
@@ -535,7 +546,7 @@ class MainActivity : ComponentActivity() {
         // Compact Live Sync Circle Pill
         val syncBtn = FrameLayout(this).apply {
             background = rippleCircleBg(p.surface, p.ripple, p.border)
-            if (!p.isDark) elevation = dp(1).toFloat()
+            if (!p.isDark) applySoftShadow(3f, p)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 lifecycleScope.launch {
@@ -553,10 +564,13 @@ class MainActivity : ComponentActivity() {
         // Bell Icon Circle + Quiet Dot
         val signedUid = repo.signedInUserId()
         val notifCount = state.unreadActivityCount(signedUid) + state.overdueWorkCount(signedUid, lastTodayKey)
-        val bellWrap = FrameLayout(this)
+        val bellWrap = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
         val bellBg = FrameLayout(this).apply {
             background = rippleCircleBg(p.surface, p.ripple, p.border)
-            if (!p.isDark) elevation = dp(1).toFloat()
+            if (!p.isDark) applySoftShadow(3f, p)
             setOnClickListener { openNotificationsSheet() }
         }
         bellBg.addView(
@@ -578,7 +592,7 @@ class MainActivity : ComponentActivity() {
         // Settings Icon Circle
         val settingsBtn = FrameLayout(this).apply {
             background = rippleCircleBg(p.surface, p.ripple, p.border)
-            if (!p.isDark) elevation = dp(1).toFloat()
+            if (!p.isDark) applySoftShadow(3f, p)
             setOnClickListener { openSettingsSheet() }
         }
         settingsBtn.addView(
@@ -599,10 +613,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val bodyScroll = ScrollView(this).apply { isFillViewport = true }
+        val bodyScroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+        }
         val bodyContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(4), dp(16), dp(106))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(16), dp(8), dp(16), dp(124))
         }
 
         // 1. In-App OTA Update Frosted Pill Banner (auto-appears when newer APK exists)
@@ -652,22 +671,25 @@ class MainActivity : ComponentActivity() {
         val bottomFade = View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(p.bg, p.bg and 0x00FFFFFF)
+                intArrayOf(p.bg, (p.bg and 0x00FFFFFF) or 0xE6000000.toInt(), p.bg and 0x00FFFFFF)
             )
         }
-        rootFrame.addView(bottomFade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(86), Gravity.BOTTOM))
+        rootFrame.addView(bottomFade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(104), Gravity.BOTTOM))
 
         // ---- FLOATING iOS 26 LIQUID GLASS DOCK + SEPARATE CIRCULAR (+) BUTTON ----
         val dockRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(16), dp(12), dp(16), dp(20))
         }
 
         val dock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = liquidGlassBg(p, 99)
-            elevation = dp(10).toFloat()
+            applySoftShadow(10f, p, strong = true)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         val activeWork = state.activeWorkCount()
@@ -695,39 +717,46 @@ class MainActivity : ComponentActivity() {
             val inner = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(4), dp(6), dp(4), dp(6))
             }
             val fgColor = when {
                 sel && p.isHer -> p.herBright
                 sel -> p.text
                 else -> p.text2
             }
-            inner.addView(StudioIconView(this, iconKind, fgColor), LinearLayout.LayoutParams(dp(18), dp(18)))
-            inner.addView(makeText(label, 10f, fgColor, bold = true).apply {
-                isSingleLine = true
-                setPadding(0, dp(2), 0, 0)
-            })
-            tabBox.addView(inner, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
+            val iconWrap = FrameLayout(this).apply {
+                clipChildren = false
+                clipToPadding = false
+            }
+            iconWrap.addView(
+                StudioIconView(this, iconKind, fgColor),
+                FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            )
             if (key == "work" && activeWork > 0 && !sel) {
                 val badge = makeText(if (activeWork > 9) "9+" else activeWork.toString(), 8.5f, p.ctaFg, bold = true).apply {
                     gravity = Gravity.CENTER
-                    background = circleBg(p.ctaBg)
-                    setPadding(dp(3), 0, dp(3), 0)
+                    background = circleBg(p.ctaBg, p.surface, 1)
                 }
-                tabBox.addView(badge, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP or Gravity.END).apply {
-                    topMargin = dp(4)
-                    marginEnd = dp(18)
-                })
+                iconWrap.addView(badge, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP or Gravity.END))
             }
+            inner.addView(iconWrap, LinearLayout.LayoutParams(dp(38), dp(22)))
 
-            dock.addView(tabBox, LinearLayout.LayoutParams(0, dp(48), 1f))
+            val lblTv = makeText(label, 10f, fgColor, bold = true).apply {
+                isSingleLine = true
+                gravity = Gravity.CENTER
+            }
+            inner.addView(lblTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            })
+            tabBox.addView(inner, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+
+            dock.addView(tabBox, LinearLayout.LayoutParams(0, dp(50), 1f))
         }
-        dockRow.addView(dock, LinearLayout.LayoutParams(0, dp(56), 1f))
+        dockRow.addView(dock, LinearLayout.LayoutParams(0, dp(58), 1f))
 
-        // Integrated Circular (+) Glass Orb beside the dock (never covers list cards!)
+        // Integrated Circular (+) Button beside the dock (never covers list cards!)
         val fab = FrameLayout(this).apply {
-            elevation = dp(10).toFloat()
+            applySoftShadow(10f, p, strong = true)
             background = rippleCircleBg(p.ctaBg, if (p.isDark) 0x22000000 else 0x33FFFFFF, if (p.isDark) p.borderStrong else Color.TRANSPARENT)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -742,15 +771,11 @@ class MainActivity : ComponentActivity() {
             StudioIconView(this, "plus", p.ctaFg),
             FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
         )
-        dockRow.addView(fab, LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+        dockRow.addView(fab, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
             marginStart = dp(10)
         })
 
-        rootFrame.addView(dockRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-            marginStart = dp(16)
-            marginEnd = dp(16)
-            bottomMargin = dp(14)
-        })
+        rootFrame.addView(dockRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
         // ---- UNDO FLOATING PILL ----
         val uMsg = undoMessage
@@ -911,7 +936,9 @@ class MainActivity : ComponentActivity() {
         // Structured / Apple Fitness 7-Day Interactive Calendar Strip
         val weekStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(12))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(0, dp(2), 0, dp(14))
         }
         for (dk in days7) {
             val isSel = dk == activeDay
@@ -924,12 +951,12 @@ class MainActivity : ComponentActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 background = if (isSel) {
-                    roundBg(p.ctaBg, 14)
+                    roundBg(p.ctaBg, 15)
                 } else {
-                    rippleRoundBg(Color.TRANSPARENT, p.ripple, 14)
+                    rippleRoundBg(Color.TRANSPARENT, p.ripple, 15)
                 }
-                if (isSel && !p.isDark) elevation = dp(3).toFloat()
-                setPadding(dp(2), dp(7), dp(2), dp(7))
+                if (isSel && !p.isDark) applySoftShadow(6f, p, strong = true)
+                setPadding(dp(2), dp(9), dp(2), dp(8))
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     selectedHabitDay = dk
@@ -938,10 +965,17 @@ class MainActivity : ComponentActivity() {
             }
             val wkColor = if (isSel) (p.ctaFg and 0x00FFFFFF or 0xB8000000.toInt()) else p.text3
             val numColor = if (isSel) p.ctaFg else if (isToday) accent else p.text
-            dayBox.addView(makeText(DateUtil.weekdayTwo(dk), 10f, wkColor, bold = true))
-            dayBox.addView(makeText(DateUtil.dayNumber(dk), 13.5f, numColor, bold = true).apply {
-                setPadding(0, dp(3), 0, dp(4))
-            })
+            dayBox.addView(
+                makeText(DateUtil.weekdayTwo(dk), 10f, wkColor, bold = true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            dayBox.addView(
+                makeText(DateUtil.dayNumber(dk), 13.5f, numColor, bold = true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(4)
+                    bottomMargin = dp(5)
+                }
+            )
             val dotColor = when {
                 allDone && isSel -> p.mint
                 someDone && isSel -> accent
@@ -963,7 +997,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundBg(p.surface, 20, p.border)
-            if (!p.isDark) elevation = dp(2).toFloat()
+            if (!p.isDark) applySoftShadow(4f, p)
             setPadding(dp(15), dp(14), dp(15), dp(14))
         }
         val ring = ProgressRingView(this).apply {
@@ -1020,7 +1054,7 @@ class MainActivity : ComponentActivity() {
                 val groupCard = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     background = roundBg(p.surface, 20, p.border)
-                    if (!p.isDark) elevation = dp(2).toFloat()
+                    if (!p.isDark) applySoftShadow(4f, p)
                 }
 
                 groupHabits.forEachIndexed { idx, h ->
@@ -1034,7 +1068,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // Tactile Spring-Pop Circular Checkbox
-                    val checkCircle = makeText(if (isDone) "✓" else "", 13f, Color.WHITE, bold = true).apply {
+                    val checkCircle = makeText(if (isDone) "✓" else "", 12.5f, Color.WHITE, bold = true).apply {
                         gravity = Gravity.CENTER
                         background = if (isDone) {
                             circleBg(if (h.timeHint == "morning") accent else p.mint)
@@ -1049,9 +1083,9 @@ class MainActivity : ComponentActivity() {
                             repo.mutate { st -> st.toggleHabitDone(uid, h.id, activeDay) }
                         }
                     }
-                    row.addView(checkCircle, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(12) })
+                    row.addView(checkCircle, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
 
-                    // Clean Title + Single Quiet Subtitle
+                    // Clean Title + Single Quiet Subtitle (never repeats the section header!)
                     val info = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         setOnClickListener { openAddOrEditHabit(h) }
@@ -1065,11 +1099,15 @@ class MainActivity : ComponentActivity() {
                     if (h.reminderTime.isNotEmpty()) subParts.add(h.reminderTime)
                     if (h.note.isNotEmpty()) subParts.add(h.note)
                     if (streak > 0) subParts.add("${streak}d streak")
-                    val subLine = if (subParts.isEmpty()) h.timeHint else subParts.joinToString(" · ")
+                    val subLine = if (subParts.isEmpty()) {
+                        if (isDone) "Completed" else "Tap circle to check off"
+                    } else {
+                        subParts.joinToString(" · ")
+                    }
                     info.addView(makeText(subLine, 11.5f, p.text3).apply {
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
-                        setPadding(0, dp(2), 0, 0)
+                        setPadding(0, dp(3), 0, 0)
                     })
                     row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
 
@@ -1119,7 +1157,8 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundBg(p.surface, 16, p.border)
-            setPadding(dp(14), dp(6), dp(6), dp(6))
+            if (!p.isDark) applySoftShadow(3f, p)
+            setPadding(dp(14), dp(6), dp(8), dp(6))
         }
         val qInput = EditText(this).apply {
             hint = "Quick add habit for ${member.name}…"
@@ -1128,9 +1167,9 @@ class MainActivity : ComponentActivity() {
             textSize = 13.5f
             background = null
             isSingleLine = true
-            setPadding(dp(2), dp(8), dp(8), dp(8))
+            setPadding(0, dp(7), dp(8), dp(7))
         }
-        val qAddBtn = makeActionButton("Add", p, primary = true, heightDp = 34)
+        val qAddBtn = makePill("Add", p, p.ctaBg, p.ctaFg, Color.TRANSPARENT, 12f, 15, 7, 99)
         qAddBtn.setOnClickListener {
             val t = qInput.text.toString().trim()
             if (t.isEmpty()) return@setOnClickListener
@@ -1209,7 +1248,6 @@ class MainActivity : ComponentActivity() {
         val cntDoing = scoped.count { it.status == "in_progress" }
         val cntFromOther = scoped.count { it.status != "done" && it.assignedTo == myId && it.assignedBy == otherId }
         val cntDone = scoped.count { it.status == "done" }
-        val cntActive = cntPending + cntDoing
 
         // Clean Header + Active/Done Segmented Mini Control
         val head = LinearLayout(this).apply {
@@ -1311,8 +1349,12 @@ class MainActivity : ComponentActivity() {
                 bottomMargin = dp(10)
             })
         } else {
-            // 4-Cell Quiet KPI Summary Strip
-            val kpiRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            // 4-Cell Quiet KPI Summary Strip (Optically Centered)
+            val kpiRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                clipChildren = false
+                clipToPadding = false
+            }
             val kpis = listOf(
                 Triple(cntPending.toString(), "Pending", p.text) to { workStatus = "pending"; workOwner = "all"; renderMainShell() },
                 Triple(cntDoing.toString(), "In progress", p.me) to { workStatus = "pending"; workOwner = "all"; renderMainShell() },
@@ -1324,18 +1366,26 @@ class MainActivity : ComponentActivity() {
                 val box = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    background = rippleRoundBg(p.surface, p.ripple, 15, p.border)
-                    if (!p.isDark) elevation = dp(1).toFloat()
-                    setPadding(dp(6), dp(10), dp(6), dp(10))
+                    background = rippleRoundBg(p.surface, p.ripple, 16, p.border)
+                    if (!p.isDark) applySoftShadow(3f, p)
+                    setPadding(dp(6), dp(11), dp(6), dp(11))
                     setOnClickListener { click() }
                 }
-                box.addView(makeText(num, 18f, color, bold = true))
-                box.addView(makeText(lbl, 10f, p.text3, bold = true).apply {
-                    setPadding(0, dp(2), 0, 0)
-                    isSingleLine = true
-                })
+                box.addView(
+                    makeText(num, 18f, color, bold = true).apply { gravity = Gravity.CENTER },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                )
+                box.addView(
+                    makeText(lbl, 10f, p.text3, bold = true).apply {
+                        gravity = Gravity.CENTER
+                        isSingleLine = true
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(4)
+                    }
+                )
                 kpiRow.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < kpis.lastIndex) marginEnd = dp(7)
+                    if (idx < kpis.lastIndex) marginEnd = dp(8)
                 })
             }
             container.addView(kpiRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1407,7 +1457,7 @@ class MainActivity : ComponentActivity() {
                 val groupCard = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     background = roundBg(p.surface, 20, p.border)
-                    if (!p.isDark) elevation = dp(2).toFloat()
+                    if (!p.isDark) applySoftShadow(4f, p)
                 }
 
                 items.forEachIndexed { idx, item ->
@@ -1586,7 +1636,8 @@ class MainActivity : ComponentActivity() {
         val qBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundBg(p.surface, 18, p.border)
-            setPadding(dp(12), dp(8), dp(10), dp(10))
+            if (!p.isDark) applySoftShadow(3f, p)
+            setPadding(dp(14), dp(8), dp(10), dp(10))
         }
         val qTaskInput = EditText(this).apply {
             hint = if (isDel) "Assign a task to ${state.memberName(otherId)}…" else "Quick add task for ${state.memberName(myId)}…"
@@ -1595,23 +1646,35 @@ class MainActivity : ComponentActivity() {
             textSize = 13.5f
             background = null
             isSingleLine = true
-            setPadding(dp(4), dp(6), dp(4), dp(8))
+            setPadding(0, dp(6), 0, dp(10))
         }
         qBar.addView(qTaskInput)
+
+        val qDiv = View(this).apply { setBackgroundColor(p.border) }
+        qBar.addView(qDiv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            bottomMargin = dp(9)
+        })
 
         val qControls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val meAssBtn = makePill("Me", p, if (quickAssignTo == myId) p.ctaBg else p.surface2, if (quickAssignTo == myId) p.ctaFg else p.text2, Color.TRANSPARENT, 11.5f, 11, 5, 99)
+        val meAssBtn = makePill("Me", p, if (quickAssignTo == myId) p.ctaBg else p.surface2, if (quickAssignTo == myId) p.ctaFg else p.text2, Color.TRANSPARENT, 11.5f, 12, 6, 99)
         meAssBtn.setOnClickListener { quickAssignTo = myId; renderMainShell() }
-        val otherAssBtn = makePill("→ ${state.memberName(otherId)}", p, if (quickAssignTo == otherId) p.her else p.surface2, if (quickAssignTo == otherId) Color.WHITE else p.text2, Color.TRANSPARENT, 11.5f, 11, 5, 99)
+        val otherAssBtn = makePill("→ ${state.memberName(otherId)}", p, if (quickAssignTo == otherId) p.her else p.surface2, if (quickAssignTo == otherId) Color.WHITE else p.text2, Color.TRANSPARENT, 11.5f, 12, 6, 99)
         otherAssBtn.setOnClickListener { quickAssignTo = otherId; renderMainShell() }
 
         qControls.addView(meAssBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
         qControls.addView(otherAssBtn)
         qControls.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        val qSubmit = makeActionButton(if (isDel) "Assign" else "Add", p, primary = true, accentColor = if (isDel) p.her else p.ctaBg, heightDp = 34)
+        val qSubmit = makePill(
+            if (isDel) "Assign" else "Add",
+            p,
+            if (isDel) p.her else p.ctaBg,
+            if (isDel) Color.WHITE else p.ctaFg,
+            Color.TRANSPARENT,
+            12f, 16, 7, 99
+        )
         qSubmit.setOnClickListener {
             val t = qTaskInput.text.toString().trim()
             if (t.isEmpty()) return@setOnClickListener
@@ -1715,7 +1778,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         val wantedItems = scoped.filter { it.status == "wanted" }
-        val wantedCount = wantedItems.size
         val sharedCount = wantedItems.count { it.forWho == "both" }
         val pricedCount = wantedItems.count { it.price != null }
         val wantedTotal = wantedItems.sumOf { it.price ?: 0.0 }
@@ -1756,7 +1818,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundBg(p.surface, 20, p.border)
-            if (!p.isDark) elevation = dp(2).toFloat()
+            if (!p.isDark) applySoftShadow(4f, p)
             setPadding(dp(16), dp(15), dp(16), dp(15))
         }
         val leftCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1844,27 +1906,28 @@ class MainActivity : ComponentActivity() {
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = rippleRoundBg(p.surface, p.ripple, 18, p.border)
-                    if (!p.isDark) elevation = dp(2).toFloat()
-                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    background = rippleRoundBg(p.surface, p.ripple, 17, p.border)
+                    if (!p.isDark) applySoftShadow(3f, p)
+                    setPadding(dp(12), dp(11), dp(12), dp(11))
                     alpha = if (isBought) 0.65f else 1f
                     setOnClickListener { openAddOrEditWish(item) }
                 }
 
-                // Soft-Tinted 40dp Category Squircle Icon
+                // Soft-Tinted 38dp Category Squircle Icon (calm neutral bag for General)
                 val catLower = item.category.lowercase()
                 val (iconKind, sqBg, sqFg) = when (catLower) {
                     "experience" -> Triple("heart", p.herBg, p.her)
                     "tech" -> Triple("tech", p.skyBg, p.me)
                     "home" -> Triple("home", p.mintBg, p.mint)
                     "gift" -> Triple("gift", p.amberBg, p.amber)
-                    else -> Triple("gift", p.violetBg, p.violet)
+                    "fashion" -> Triple("bag", p.herBg, p.her)
+                    else -> Triple("bag", p.surface2, p.text2)
                 }
                 val sq = FrameLayout(this).apply {
-                    background = roundBg(sqBg, 12)
+                    background = roundBg(sqBg, 11)
                 }
-                sq.addView(StudioIconView(this, iconKind, sqFg), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
-                card.addView(sq, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+                sq.addView(StudioIconView(this, iconKind, sqFg), FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER))
+                card.addView(sq, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
 
                 // Clean Title + Scope · Domain Subtitle
                 val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -2355,7 +2418,8 @@ class MainActivity : ComponentActivity() {
             textSize = 13.5f
             background = null
             isSingleLine = true
-            setPadding(0, dp(6), 0, dp(6))
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(0, dp(7), 0, dp(7))
             setOnEditorActionListener { _, _, _ ->
                 onSubmit(text.toString())
                 true
@@ -2371,16 +2435,11 @@ class MainActivity : ComponentActivity() {
         }
         box.addView(inp, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (value.isNotEmpty()) {
-            val clear = makeText("✕", 13f, p.text3, bold = true).apply {
+            val clear = makeText("✕", 12.5f, p.text3, bold = true).apply {
                 setPadding(dp(8), dp(4), dp(6), dp(4))
                 setOnClickListener { onSubmit("") }
             }
             box.addView(clear)
-        } else {
-            val go = makePill("Search", p, p.surface2, p.text2, Color.TRANSPARENT, 11f, 9, 4, 99).apply {
-                setOnClickListener { onSubmit(inp.text.toString()) }
-            }
-            box.addView(go)
         }
         return box
     }

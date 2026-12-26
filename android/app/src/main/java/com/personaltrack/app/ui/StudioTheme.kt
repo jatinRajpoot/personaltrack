@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -422,6 +423,21 @@ fun Context.rippleCircleBg(
     return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
 }
 
+fun View.applySoftShadow(elevationDp: Float, p: StudioPalette, strong: Boolean = false) {
+    elevation = context.dpF(elevationDp)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val spot = when {
+            p.isDark && strong -> 0x99000000.toInt()
+            p.isDark -> 0x66000000
+            strong -> 0x330F172A
+            else -> 0x1A0F172A
+        }
+        val ambient = if (p.isDark) 0x44000000 else 0x0F0F172A
+        outlineSpotShadowColor = spot
+        outlineAmbientShadowColor = ambient
+    }
+}
+
 fun Context.makeText(
     text: CharSequence,
     sizeSp: Float,
@@ -432,6 +448,7 @@ fun Context.makeText(
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         setTextColor(color)
+        includeFontPadding = false
         typeface = if (bold) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.SANS_SERIF
     }
 }
@@ -707,6 +724,12 @@ class StudioIconView(context: Context, private val kind: String, tint: Int) : Vi
                 canvas.drawLine(cx - s * 0.36f, cy - s * 0.08f, cx + s * 0.36f, cy - s * 0.08f, paint)
                 canvas.drawCircle(cx - s * 0.12f, cy - s * 0.20f, s * 0.10f, paint)
                 canvas.drawCircle(cx + s * 0.12f, cy - s * 0.20f, s * 0.10f, paint)
+            }
+            "bag" -> {
+                rect.set(cx - s * 0.32f, cy - s * 0.12f, cx + s * 0.32f, cy + s * 0.34f)
+                canvas.drawRoundRect(rect, s * 0.10f, s * 0.10f, paint)
+                rect.set(cx - s * 0.16f, cy - s * 0.32f, cx + s * 0.16f, cy - s * 0.04f)
+                canvas.drawArc(rect, 180f, 180f, false, paint)
             }
             "edit" -> {
                 path.moveTo(cx - s * 0.26f, cy + s * 0.26f)

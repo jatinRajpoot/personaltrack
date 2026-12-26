@@ -1,9 +1,9 @@
 {
-  "versionCode": 5,
-  "versionName": "3.0.0",
+  "versionCode": 6,
+  "versionName": "3.0.1",
   "downloadUrl": "/updates/PersonalTrack-latest.apk",
-  "sha256": "8f087138f3d9a98871bb6447d9a719a340a0426fccb5f1d95855369b98e473e7",
+  "sha256": "c0dba26c0c2bf6247277a1f054992779ce2e34a918ec299832cfaf4b44682f37",
   "mandatory": false,
-  "publishedAt": "2026-12-26T08:30:05.737Z",
-  "releaseNotes": "Refined Porcelain Light & Linear Graphite UI, iOS Liquid Glass floating dock, 7-day habit strip & momentum dots, clean Work groups, and editorial Wishlist."
+  "publishedAt": "2026-12-26T08:44:30.514Z",
+  "releaseNotes": "UI polish pass: centered bottom dock labels, week strip & KPI numbers, soft diffused card shadows, unclipped floating dock & FAB, refined Wishlist icons, and cleaner habit & quick-add rows."
 }
