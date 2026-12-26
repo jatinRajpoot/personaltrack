@@ -8,10 +8,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.InputType
 import android.util.TypedValue
@@ -36,11 +36,15 @@ data class StudioPalette(
     val surface2: Int,
     val surface3: Int,
     val dockBg: Int,
+    val dockLens: Int,
+    val notifBg: Int,
     val border: Int,
     val borderStrong: Int,
     val text: Int,
     val text2: Int,
     val text3: Int,
+    val ctaBg: Int,
+    val ctaFg: Int,
     val me: Int,
     val meBright: Int,
     val meBg: Int,
@@ -73,192 +77,208 @@ data class StudioPalette(
 )
 
 object StudioTheme {
-    // Jatin — "Electric Kinetic" (Dark): Midnight Obsidian × Electric Cobalt × Cyber Cyan × Volt Mint
-    val ME_DARK = StudioPalette(
-        isDark = true,
-        isHer = false,
-        bg = 0xFF060A13.toInt(),
-        bgTopGlow = 0xFF102042.toInt(),
-        fieldBg = 0xFF0A101E.toInt(),
-        surface = 0xFF0F1727.toInt(),
-        surface2 = 0xFF162137.toInt(),
-        surface3 = 0xFF1E2D4A.toInt(),
-        dockBg = 0xF2101A2D.toInt(),
-        border = 0x1D60A5FA,
-        borderStrong = 0x3860A5FA,
-        text = 0xFFF4F8FF.toInt(),
-        text2 = 0xFF9EB0CC.toInt(),
-        text3 = 0xFF647899.toInt(),
-        me = 0xFF3B82F6.toInt(),
-        meBright = 0xFF60A5FA.toInt(),
-        meBg = 0x2B3B82F6,
-        meBorder = 0x6060A5FA,
-        her = 0xFFFF5C97.toInt(),
-        herBright = 0xFFFF8EB7.toInt(),
-        herBg = 0x29FF5C97,
-        herBorder = 0x5EFF8EB7,
-        accent = 0xFF3B82F6.toInt(),
-        accentBright = 0xFF38BDF8.toInt(),
-        accentBg = 0x2B3B82F6,
-        accentBorder = 0x6238BDF8,
-        heroStart = 0xFF1D4ED8.toInt(),
-        heroMid = 0xFF4F46E5.toInt(),
-        heroEnd = 0xFF0891B2.toInt(),
-        mint = 0xFF10E59B.toInt(),
-        mintBg = 0x2410E59B,
-        mintBorder = 0x5534D399,
-        amber = 0xFFFFB020.toInt(),
-        amberBg = 0x24FFB020,
-        amberBorder = 0x58FBBF24,
-        rose = 0xFFFF4D6D.toInt(),
-        roseBg = 0x26FF4D6D,
-        roseBorder = 0x58FB7185,
-        sky = 0xFF22D3EE.toInt(),
-        skyBg = 0x2422D3EE,
-        violet = 0xFFA78BFA.toInt(),
-        violetBg = 0x24A78BFA,
-        ripple = 0x2860A5FA
-    )
-
-    // Bharti — "Baby Bloom" (Dark): Deep Velvet Berry × Energetic Baby Rose × Sunset Peach
-    val HER_DARK = StudioPalette(
-        isDark = true,
-        isHer = true,
-        bg = 0xFF110812.toInt(),
-        bgTopGlow = 0xFF34132B.toInt(),
-        fieldBg = 0xFF180C1A.toInt(),
-        surface = 0xFF1E1121.toInt(),
-        surface2 = 0xFF2A182E.toInt(),
-        surface3 = 0xFF38203D.toInt(),
-        dockBg = 0xF2241328.toInt(),
-        border = 0x22FF8EB7,
-        borderStrong = 0x42FF8EB7,
-        text = 0xFFFFF5F9.toInt(),
-        text2 = 0xFFD4AFC2.toInt(),
-        text3 = 0xFF977087.toInt(),
-        me = 0xFF60A5FA.toInt(),
-        meBright = 0xFF93C5FD.toInt(),
-        meBg = 0x243B82F6,
-        meBorder = 0x5560A5FA,
-        her = 0xFFFF5C97.toInt(),
-        herBright = 0xFFFF96BC.toInt(),
-        herBg = 0x30FF5C97,
-        herBorder = 0x68FF8EB7,
-        accent = 0xFFFF5C97.toInt(),
-        accentBright = 0xFFFF96BC.toInt(),
-        accentBg = 0x30FF5C97,
-        accentBorder = 0x68FF8EB7,
-        heroStart = 0xFFFF3D85.toInt(),
-        heroMid = 0xFFFF6EA1.toInt(),
-        heroEnd = 0xFFFF9B7A.toInt(),
-        mint = 0xFF34D399.toInt(),
-        mintBg = 0x2434D399,
-        mintBorder = 0x5534D399,
-        amber = 0xFFFFB74D.toInt(),
-        amberBg = 0x26FFB74D,
-        amberBorder = 0x58FFCA6B,
-        rose = 0xFFFF5370.toInt(),
-        roseBg = 0x26FF5370,
-        roseBorder = 0x58FF758F,
-        sky = 0xFF7DD3FC.toInt(),
-        skyBg = 0x227DD3FC,
-        violet = 0xFFE0A8FF.toInt(),
-        violetBg = 0x26E0A8FF,
-        ripple = 0x2BFF8EB7
-    )
-
-    // Jatin — "Kinetic Daylight" (Light): Cool Crisp Alabaster × Electric Cobalt × Cyan
+    // Jatin — "Porcelain Light" (Things 3 × Apple iOS 26 Liquid Glass)
     val ME_LIGHT = StudioPalette(
         isDark = false,
         isHer = false,
-        bg = 0xFFEEF4FD.toInt(),
-        bgTopGlow = 0xFFD9E8FF.toInt(),
-        fieldBg = 0xFFF5F8FE.toInt(),
+        bg = 0xFFF4F5F7.toInt(),
+        bgTopGlow = 0xFFEEF2F8.toInt(),
+        fieldBg = 0xFFF7F8FA.toInt(),
         surface = 0xFFFFFFFF.toInt(),
-        surface2 = 0xFFF1F5FC.toInt(),
-        surface3 = 0xFFE2EBF8.toInt(),
-        dockBg = 0xF5FFFFFF.toInt(),
-        border = 0x1A1E40AF,
-        borderStrong = 0x321D4ED8,
-        text = 0xFF0B1426.toInt(),
-        text2 = 0xFF475A77.toInt(),
-        text3 = 0xFF6B7F9E.toInt(),
+        surface2 = 0xFFECEEF2.toInt(),
+        surface3 = 0xFFE2E5EC.toInt(),
+        dockBg = 0xEBFFFFFF.toInt(),
+        dockLens = 0x13111318,
+        notifBg = 0xF0FFFFFF.toInt(),
+        border = 0x100F172A,
+        borderStrong = 0x1E0F172A,
+        text = 0xFF111318.toInt(),
+        text2 = 0xFF6B7280.toInt(),
+        text3 = 0xFF8A919E.toInt(),
+        ctaBg = 0xFF111318.toInt(),
+        ctaFg = 0xFFFFFFFF.toInt(),
         me = 0xFF2563EB.toInt(),
         meBright = 0xFF1D4ED8.toInt(),
-        meBg = 0x1A2563EB,
-        meBorder = 0x4D2563EB,
-        her = 0xFFEC4899.toInt(),
-        herBright = 0xFFDB2777.toInt(),
-        herBg = 0x18EC4899,
-        herBorder = 0x48EC4899,
+        meBg = 0x142563EB,
+        meBorder = 0x332563EB,
+        her = 0xFFE14D7B.toInt(),
+        herBright = 0xFFBE185D.toInt(),
+        herBg = 0xFFFDF2F5.toInt(),
+        herBorder = 0x33E14D7B,
         accent = 0xFF2563EB.toInt(),
         accentBright = 0xFF1D4ED8.toInt(),
-        accentBg = 0x1A2563EB,
-        accentBorder = 0x4D2563EB,
-        heroStart = 0xFF2563EB.toInt(),
-        heroMid = 0xFF4F46E5.toInt(),
-        heroEnd = 0xFF06B6D4.toInt(),
-        mint = 0xFF059669.toInt(),
-        mintBg = 0x18059669,
-        mintBorder = 0x44059669,
-        amber = 0xFFD97706.toInt(),
-        amberBg = 0x18D97706,
-        amberBorder = 0x44D97706,
-        rose = 0xFFE11D48.toInt(),
-        roseBg = 0x16E11D48,
-        roseBorder = 0x44E11D48,
+        accentBg = 0x142563EB,
+        accentBorder = 0x332563EB,
+        heroStart = 0xFF111318.toInt(),
+        heroMid = 0xFF1F2430.toInt(),
+        heroEnd = 0xFF2563EB.toInt(),
+        mint = 0xFF16A34A.toInt(),
+        mintBg = 0xFFF0FDF4.toInt(),
+        mintBorder = 0x3316A34A,
+        amber = 0xFFB45309.toInt(),
+        amberBg = 0xFFFEF3C7.toInt(),
+        amberBorder = 0x38D97706,
+        rose = 0xFFDC2626.toInt(),
+        roseBg = 0xFFFEF2F2.toInt(),
+        roseBorder = 0x38DC2626,
         sky = 0xFF0284C7.toInt(),
-        skyBg = 0x160284C7,
+        skyBg = 0xFFEFF6FF.toInt(),
         violet = 0xFF7C3AED.toInt(),
-        violetBg = 0x167C3AED,
-        ripple = 0x1E2563EB
+        violetBg = 0xFFF5F3FF.toInt(),
+        ripple = 0x14111318
     )
 
-    // Bharti — "Baby Pink Cloud" (Light): Soft Blush Cream × Energetic Baby Rose × Peach Sorbet
+    // Bharti — "Porcelain Rose" (Copilot Money × Calm Blush Alabaster)
     val HER_LIGHT = StudioPalette(
         isDark = false,
         isHer = true,
-        bg = 0xFFFFF3F7.toInt(),
-        bgTopGlow = 0xFFFFDCE8.toInt(),
-        fieldBg = 0xFFFFF8FA.toInt(),
+        bg = 0xFFF6F4F6.toInt(),
+        bgTopGlow = 0xFFF6ECF1.toInt(),
+        fieldBg = 0xFFFAF7F9.toInt(),
         surface = 0xFFFFFFFF.toInt(),
-        surface2 = 0xFFFFEEF4.toInt(),
-        surface3 = 0xFFFFDDE9.toInt(),
-        dockBg = 0xF5FFFFFF.toInt(),
-        border = 0x20DB2777,
-        borderStrong = 0x3CE11D74,
-        text = 0xFF2C1121.toInt(),
-        text2 = 0xFF74455E.toInt(),
-        text3 = 0xFF9F6E89.toInt(),
+        surface2 = 0xFFF1ECEF.toInt(),
+        surface3 = 0xFFE7DFE4.toInt(),
+        dockBg = 0xEBFFFFFF.toInt(),
+        dockLens = 0x18E14D7B,
+        notifBg = 0xF0FFFFFF.toInt(),
+        border = 0x10180F14,
+        borderStrong = 0x20180F14,
+        text = 0xFF161115.toInt(),
+        text2 = 0xFF6E626A.toInt(),
+        text3 = 0xFF93878F.toInt(),
+        ctaBg = 0xFFE14D7B.toInt(),
+        ctaFg = 0xFFFFFFFF.toInt(),
         me = 0xFF2563EB.toInt(),
         meBright = 0xFF1D4ED8.toInt(),
-        meBg = 0x182563EB,
-        meBorder = 0x442563EB,
-        her = 0xFFFF4D8D.toInt(),
-        herBright = 0xFFDB2777.toInt(),
-        herBg = 0x1EFF4D8D,
-        herBorder = 0x52FF4D8D,
-        accent = 0xFFFF4D8D.toInt(),
-        accentBright = 0xFFDB2777.toInt(),
-        accentBg = 0x1EFF4D8D,
-        accentBorder = 0x52FF4D8D,
-        heroStart = 0xFFFF4785.toInt(),
-        heroMid = 0xFFFF729F.toInt(),
-        heroEnd = 0xFFFF9E7D.toInt(),
-        mint = 0xFF059669.toInt(),
-        mintBg = 0x18059669,
-        mintBorder = 0x44059669,
-        amber = 0xFFD97706.toInt(),
-        amberBg = 0x18D97706,
-        amberBorder = 0x44D97706,
-        rose = 0xFFE11D48.toInt(),
-        roseBg = 0x18E11D48,
-        roseBorder = 0x44E11D48,
+        meBg = 0xFFEFF6FF.toInt(),
+        meBorder = 0x332563EB,
+        her = 0xFFE14D7B.toInt(),
+        herBright = 0xFFBE185D.toInt(),
+        herBg = 0xFFFDF2F5.toInt(),
+        herBorder = 0x38E14D7B,
+        accent = 0xFFE14D7B.toInt(),
+        accentBright = 0xFFBE185D.toInt(),
+        accentBg = 0xFFFDF2F5.toInt(),
+        accentBorder = 0x38E14D7B,
+        heroStart = 0xFFE14D7B.toInt(),
+        heroMid = 0xFFD9467A.toInt(),
+        heroEnd = 0xFFBE185D.toInt(),
+        mint = 0xFF16A34A.toInt(),
+        mintBg = 0xFFF0FDF4.toInt(),
+        mintBorder = 0x3316A34A,
+        amber = 0xFFB45309.toInt(),
+        amberBg = 0xFFFEF3C7.toInt(),
+        amberBorder = 0x38D97706,
+        rose = 0xFFDC2626.toInt(),
+        roseBg = 0xFFFEF2F2.toInt(),
+        roseBorder = 0x38DC2626,
         sky = 0xFF0284C7.toInt(),
-        skyBg = 0x160284C7,
-        violet = 0xFFA855F7.toInt(),
-        violetBg = 0x18A855F7,
-        ripple = 0x22FF4D8D
+        skyBg = 0xFFEFF6FF.toInt(),
+        violet = 0xFF7C3AED.toInt(),
+        violetBg = 0xFFF5F3FF.toInt(),
+        ripple = 0x16E14D7B
+    )
+
+    // Jatin — "Linear Graphite" (Dark): Neutral OLED Graphite, Hairline Borders, Zero Neon
+    val ME_DARK = StudioPalette(
+        isDark = true,
+        isHer = false,
+        bg = 0xFF0B0C0E.toInt(),
+        bgTopGlow = 0xFF111317.toInt(),
+        fieldBg = 0xFF0E1014.toInt(),
+        surface = 0xFF14161A.toInt(),
+        surface2 = 0xFF1C1F26.toInt(),
+        surface3 = 0xFF242832.toInt(),
+        dockBg = 0xEB181B21.toInt(),
+        dockLens = 0x1FFFFFFF,
+        notifBg = 0xEB1C1F26.toInt(),
+        border = 0x12FFFFFF,
+        borderStrong = 0x22FFFFFF,
+        text = 0xFFF2F4F8.toInt(),
+        text2 = 0xFF8B92A0.toInt(),
+        text3 = 0xFF636A78.toInt(),
+        ctaBg = 0xFFF4F5F7.toInt(),
+        ctaFg = 0xFF0B0C0E.toInt(),
+        me = 0xFF3B82F6.toInt(),
+        meBright = 0xFF60A5FA.toInt(),
+        meBg = 0x203B82F6,
+        meBorder = 0x4460A5FA,
+        her = 0xFFE14D7B.toInt(),
+        herBright = 0xFFF472B6.toInt(),
+        herBg = 0x20E14D7B,
+        herBorder = 0x44F472B6,
+        accent = 0xFF3B82F6.toInt(),
+        accentBright = 0xFF60A5FA.toInt(),
+        accentBg = 0x203B82F6,
+        accentBorder = 0x4460A5FA,
+        heroStart = 0xFF1C1F26.toInt(),
+        heroMid = 0xFF232730.toInt(),
+        heroEnd = 0xFF2D3340.toInt(),
+        mint = 0xFF22C55E.toInt(),
+        mintBg = 0x1F22C55E,
+        mintBorder = 0x444ADE80,
+        amber = 0xFFF59E0B.toInt(),
+        amberBg = 0x1FF59E0B,
+        amberBorder = 0x44FBBF24,
+        rose = 0xFFF43F5E.toInt(),
+        roseBg = 0x1FF43F5E,
+        roseBorder = 0x44FB7185,
+        sky = 0xFF38BDF8.toInt(),
+        skyBg = 0x1E38BDF8,
+        violet = 0xFFA78BFA.toInt(),
+        violetBg = 0x1EA78BFA,
+        ripple = 0x1CFFFFFF
+    )
+
+    // Bharti — "Velvet Graphite" (Dark): Warm Charcoal with Restrained Rose Accent
+    val HER_DARK = StudioPalette(
+        isDark = true,
+        isHer = true,
+        bg = 0xFF0D0B0E.toInt(),
+        bgTopGlow = 0xFF161118.toInt(),
+        fieldBg = 0xFF110E13.toInt(),
+        surface = 0xFF171319.toInt(),
+        surface2 = 0xFF211B24.toInt(),
+        surface3 = 0xFF2B232F.toInt(),
+        dockBg = 0xEB1D1720.toInt(),
+        dockLens = 0x28F472B6,
+        notifBg = 0xEB221B25.toInt(),
+        border = 0x14FFFFFF,
+        borderStrong = 0x24FFFFFF,
+        text = 0xFFF9F4F7.toInt(),
+        text2 = 0xFF9F929B.toInt(),
+        text3 = 0xFF70646C.toInt(),
+        ctaBg = 0xFFF472B6.toInt(),
+        ctaFg = 0xFF140B12.toInt(),
+        me = 0xFF60A5FA.toInt(),
+        meBright = 0xFF93C5FD.toInt(),
+        meBg = 0x1E3B82F6,
+        meBorder = 0x4060A5FA,
+        her = 0xFFE14D7B.toInt(),
+        herBright = 0xFFF472B6.toInt(),
+        herBg = 0x24E14D7B,
+        herBorder = 0x4CF472B6,
+        accent = 0xFFE14D7B.toInt(),
+        accentBright = 0xFFF472B6.toInt(),
+        accentBg = 0x24E14D7B,
+        accentBorder = 0x4CF472B6,
+        heroStart = 0xFF211B24.toInt(),
+        heroMid = 0xFF2A1F2B.toInt(),
+        heroEnd = 0xFF382433.toInt(),
+        mint = 0xFF34D399.toInt(),
+        mintBg = 0x1F34D399,
+        mintBorder = 0x4434D399,
+        amber = 0xFFF59E0B.toInt(),
+        amberBg = 0x1FF59E0B,
+        amberBorder = 0x44FBBF24,
+        rose = 0xFFF43F5E.toInt(),
+        roseBg = 0x1FF43F5E,
+        roseBorder = 0x44FB7185,
+        sky = 0xFF38BDF8.toInt(),
+        skyBg = 0x1E38BDF8,
+        violet = 0xFFC084FC.toInt(),
+        violetBg = 0x1EC084FC,
+        ripple = 0x1EFFFFFF
     )
 
     val DARK: StudioPalette get() = ME_DARK
@@ -297,7 +317,12 @@ fun Context.dpF(v: Float): Float = TypedValue.applyDimension(
     resources.displayMetrics
 )
 
-fun Context.roundBg(fill: Int, radiusDp: Int = 14, strokeColor: Int = Color.TRANSPARENT, strokeDp: Int = 1): GradientDrawable {
+fun Context.roundBg(
+    fill: Int,
+    radiusDp: Int = 16,
+    strokeColor: Int = Color.TRANSPARENT,
+    strokeDp: Int = 1
+): GradientDrawable {
     return GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dpF(radiusDp.toFloat())
@@ -306,6 +331,26 @@ fun Context.roundBg(fill: Int, radiusDp: Int = 14, strokeColor: Int = Color.TRAN
             setStroke(dp(strokeDp), strokeColor)
         }
     }
+}
+
+fun Context.liquidGlassBg(p: StudioPalette, radiusDp: Int = 99): Drawable {
+    val base = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dpF(radiusDp.toFloat())
+        setColor(p.dockBg)
+        setStroke(dp(1), if (p.isDark) 0x26FFFFFF else 0x160F172A)
+    }
+    val specular = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(
+            if (p.isDark) 0x1EFFFFFF else 0xCCFFFFFF.toInt(),
+            0x00FFFFFF
+        )
+    ).apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dpF(radiusDp.toFloat())
+    }
+    return LayerDrawable(arrayOf(base, specular))
 }
 
 fun Context.gradientRoundBg(
@@ -340,7 +385,7 @@ fun Context.rippleGradientBg(
 fun Context.topGlowBg(topColor: Int, bottomColor: Int): GradientDrawable {
     return GradientDrawable(
         GradientDrawable.Orientation.TOP_BOTTOM,
-        intArrayOf(topColor, bottomColor, bottomColor, bottomColor)
+        intArrayOf(topColor, bottomColor, bottomColor, bottomColor, bottomColor)
     )
 }
 
@@ -366,6 +411,17 @@ fun Context.circleBg(fill: Int, strokeColor: Int = Color.TRANSPARENT, strokeDp: 
     }
 }
 
+fun Context.rippleCircleBg(
+    fill: Int,
+    rippleColor: Int,
+    strokeColor: Int = Color.TRANSPARENT,
+    strokeDp: Int = 1
+): Drawable {
+    val content = circleBg(fill, strokeColor, strokeDp)
+    val mask = circleBg(Color.WHITE)
+    return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
+}
+
 fun Context.makeText(
     text: CharSequence,
     sizeSp: Float,
@@ -376,7 +432,7 @@ fun Context.makeText(
         this.text = text
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
         setTextColor(color)
-        if (bold) setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+        typeface = if (bold) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.SANS_SERIF
     }
 }
 
@@ -404,27 +460,19 @@ fun Context.makeActionButton(
     p: StudioPalette,
     primary: Boolean = true,
     danger: Boolean = false,
-    accentColor: Int = p.accent,
+    accentColor: Int = p.ctaBg,
     heightDp: Int = 44
 ): TextView {
     val bgDrawable: Drawable = when {
         danger -> rippleRoundBg(p.roseBg, p.ripple, 13, p.roseBorder)
-        primary && accentColor == p.her -> rippleGradientBg(
-            intArrayOf(0xFFFF3D85.toInt(), 0xFFFF8878.toInt()),
-            0x33FFFFFF,
-            13
-        )
-        primary && accentColor == p.accent -> rippleGradientBg(
-            intArrayOf(p.heroStart, p.heroEnd),
-            0x33FFFFFF,
-            13
-        )
-        primary -> rippleRoundBg(accentColor, 0x33FFFFFF, 13)
-        else -> rippleRoundBg(p.surface2, p.ripple, 13, p.borderStrong)
+        primary && accentColor == p.her -> rippleRoundBg(p.her, 0x26FFFFFF, 13)
+        primary -> rippleRoundBg(p.ctaBg, if (p.isDark) 0x22000000 else 0x26FFFFFF, 13)
+        else -> rippleRoundBg(p.surface2, p.ripple, 13, p.border)
     }
     val fg = when {
         danger -> p.rose
-        primary -> Color.WHITE
+        primary && accentColor == p.her -> Color.WHITE
+        primary -> p.ctaFg
         else -> p.text
     }
     return makeText(label, 14f, fg, bold = true).apply {
@@ -449,7 +497,7 @@ fun Context.makeInput(
         setText(initialValue)
         setHintTextColor(p.text3)
         setTextColor(p.text)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
         background = roundBg(p.fieldBg, 13, p.borderStrong)
         setPadding(dp(14), dp(12), dp(14), dp(12))
         this.inputType = inputType
@@ -463,8 +511,9 @@ fun Context.makeInput(
 }
 
 fun Context.makeFieldLabel(label: String, p: StudioPalette): TextView {
-    return makeText(label, 12f, p.text2, bold = true).apply {
-        setPadding(dp(2), dp(10), 0, dp(5))
+    return makeText(label.uppercase(), 10.5f, p.text3, bold = true).apply {
+        letterSpacing = 0.05f
+        setPadding(dp(2), dp(12), 0, dp(5))
     }
 }
 
@@ -482,20 +531,15 @@ fun Context.showStudioSheet(
 
     val sheet = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(p.surface)
-            val r = dpF(26f)
-            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            setStroke(dp(1), p.borderStrong)
-        }
+        background = roundBg(p.surface, 28, p.borderStrong)
+        elevation = dp(18).toFloat()
         setOnClickListener { /* consume tap inside sheet */ }
     }
 
     val handle = View(this).apply {
         background = roundBg(p.borderStrong, 99)
     }
-    sheet.addView(handle, LinearLayout.LayoutParams(dp(42), dp(4)).apply {
+    sheet.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
         gravity = Gravity.CENTER_HORIZONTAL
         topMargin = dp(10)
         bottomMargin = dp(6)
@@ -507,20 +551,20 @@ fun Context.showStudioSheet(
         setPadding(dp(20), dp(6), dp(14), dp(12))
     }
     val titleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    titleBox.addView(makeText(title, 19f, p.text, bold = true))
+    titleBox.addView(makeText(title, 18.5f, p.text, bold = true))
     if (!subtitle.isNullOrBlank()) {
-        titleBox.addView(makeText(subtitle, 12.5f, p.text2).apply {
+        titleBox.addView(makeText(subtitle, 12f, p.text2).apply {
             setPadding(0, dp(2), 0, 0)
         })
     }
     header.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-    val closeBtn = makeText("✕", 15f, p.text2, bold = true).apply {
+    val closeBtn = makeText("✕", 14f, p.text2, bold = true).apply {
         gravity = Gravity.CENTER
-        background = rippleRoundBg(p.surface2, p.ripple, 12, p.border)
+        background = rippleCircleBg(p.surface2, p.ripple)
         setOnClickListener { dialog.dismiss() }
     }
-    header.addView(closeBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+    header.addView(closeBtn, LinearLayout.LayoutParams(dp(32), dp(32)))
     sheet.addView(header)
 
     val divider = View(this).apply { setBackgroundColor(p.border) }
@@ -531,7 +575,7 @@ fun Context.showStudioSheet(
     }
     val body = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(20), dp(12), dp(20), dp(24))
+        setPadding(dp(20), dp(10), dp(20), dp(22))
     }
     buildBody(body, dialog)
     scroll.addView(body)
@@ -542,7 +586,10 @@ fun Context.showStudioSheet(
         ViewGroup.LayoutParams.WRAP_CONTENT,
         Gravity.BOTTOM
     ).apply {
-        topMargin = dp(56)
+        marginStart = dp(10)
+        marginEnd = dp(10)
+        bottomMargin = dp(10)
+        topMargin = dp(52)
     }
     root.addView(sheet, sheetParams)
 
@@ -564,7 +611,7 @@ class StudioIconView(context: Context, private val kind: String, tint: Int) : Vi
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         color = tint
-        strokeWidth = context.dpF(1.85f)
+        strokeWidth = context.dpF(1.75f)
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -637,6 +684,30 @@ class StudioIconView(context: Context, private val kind: String, tint: Int) : Vi
                 )
                 canvas.drawPath(path, paint)
             }
+            "home" -> {
+                path.moveTo(cx - s * 0.36f, cy - s * 0.02f)
+                path.lineTo(cx, cy - s * 0.34f)
+                path.lineTo(cx + s * 0.36f, cy - s * 0.02f)
+                path.moveTo(cx - s * 0.26f, cy - s * 0.08f)
+                path.lineTo(cx - s * 0.26f, cy + s * 0.32f)
+                path.lineTo(cx + s * 0.26f, cy + s * 0.32f)
+                path.lineTo(cx + s * 0.26f, cy - s * 0.08f)
+                canvas.drawPath(path, paint)
+            }
+            "tech" -> {
+                rect.set(cx - s * 0.34f, cy - s * 0.24f, cx + s * 0.34f, cy + s * 0.18f)
+                canvas.drawRoundRect(rect, s * 0.09f, s * 0.09f, paint)
+                canvas.drawLine(cx - s * 0.16f, cy + s * 0.30f, cx + s * 0.16f, cy + s * 0.30f, paint)
+                canvas.drawLine(cx, cy + s * 0.18f, cx, cy + s * 0.30f, paint)
+            }
+            "gift" -> {
+                rect.set(cx - s * 0.32f, cy - s * 0.08f, cx + s * 0.32f, cy + s * 0.32f)
+                canvas.drawRoundRect(rect, s * 0.08f, s * 0.08f, paint)
+                canvas.drawLine(cx, cy - s * 0.08f, cx, cy + s * 0.32f, paint)
+                canvas.drawLine(cx - s * 0.36f, cy - s * 0.08f, cx + s * 0.36f, cy - s * 0.08f, paint)
+                canvas.drawCircle(cx - s * 0.12f, cy - s * 0.20f, s * 0.10f, paint)
+                canvas.drawCircle(cx + s * 0.12f, cy - s * 0.20f, s * 0.10f, paint)
+            }
             "edit" -> {
                 path.moveTo(cx - s * 0.26f, cy + s * 0.26f)
                 path.lineTo(cx - s * 0.20f, cy + s * 0.04f)
@@ -663,62 +734,41 @@ class ProgressRingView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
     private val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
     private val rect = RectF()
     private var pct: Int = 0
-    private var fillStartColor: Int = Color.WHITE
-    private var fillEndColor: Int = Color.WHITE
 
     fun configure(
         percent: Int,
         trackColor: Int,
         fillColor: Int,
         labelColor: Int,
-        fillEnd: Int = fillColor
+        @Suppress("UNUSED_PARAMETER") fillEnd: Int = fillColor
     ) {
         pct = percent.coerceIn(0, 100)
-        fillStartColor = fillColor
-        fillEndColor = fillEnd
         bgPaint.color = trackColor
-        bgPaint.strokeWidth = context.dpF(6.5f)
-        glowPaint.color = (fillColor and 0x00FFFFFF) or 0x3A000000
-        glowPaint.strokeWidth = context.dpF(11f)
+        bgPaint.strokeWidth = context.dpF(4.6f)
         fgPaint.color = fillColor
-        fgPaint.strokeWidth = context.dpF(6.5f)
+        fgPaint.strokeWidth = context.dpF(4.6f)
         textPaint.color = labelColor
-        textPaint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f, resources.displayMetrics)
+        textPaint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13.5f, resources.displayMetrics)
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val pad = glowPaint.strokeWidth / 2f + context.dpF(1f)
+        val pad = fgPaint.strokeWidth / 2f + context.dpF(1.5f)
         rect.set(pad, pad, width - pad, height - pad)
         canvas.drawArc(rect, 0f, 360f, false, bgPaint)
         if (pct > 0) {
-            if (fillStartColor != fillEndColor) {
-                fgPaint.shader = SweepGradient(
-                    width / 2f,
-                    height / 2f,
-                    intArrayOf(fillStartColor, fillEndColor, fillStartColor),
-                    floatArrayOf(0f, 0.55f, 1f)
-                )
-            } else {
-                fgPaint.shader = null
-            }
             val sweep = 360f * (pct / 100f)
-            canvas.drawArc(rect, -90f, sweep, false, glowPaint)
             canvas.drawArc(rect, -90f, sweep, false, fgPaint)
         }
         val cy = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f

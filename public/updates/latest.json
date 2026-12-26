@@ -1,9 +1,9 @@
 {
-    "sha256":  "bc32eb098ce494f619a7fe9b18f2aacdc61a36d0994987cbe6f9454e6812ffae",
-    "versionName":  "2.1.1",
-    "publishedAt":  "2026-12-26T06:21:04.9972734Z",
-    "downloadUrl":  "/updates/PersonalTrack-latest.apk",
-    "versionCode":  4,
-    "mandatory":  false,
-    "releaseNotes":  "Daily Tasks widget now shows All / Jatin / Bharti with 1-tap toggle \u0026 check-off, plus Baby Bloom theme and Partner Cheer!"
+  "versionCode": 5,
+  "versionName": "3.0.0",
+  "downloadUrl": "/updates/PersonalTrack-latest.apk",
+  "sha256": "8f087138f3d9a98871bb6447d9a719a340a0426fccb5f1d95855369b98e473e7",
+  "mandatory": false,
+  "publishedAt": "2026-12-26T08:30:05.737Z",
+  "releaseNotes": "Refined Porcelain Light & Linear Graphite UI, iOS Liquid Glass floating dock, 7-day habit strip & momentum dots, clean Work groups, and editorial Wishlist."
 }

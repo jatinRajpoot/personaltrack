@@ -1,193 +1,193 @@
-/* PersonalTrack v4 — Dual Energetic Studio Design System (Electric Kinetic × Baby Bloom) */
+/* PersonalTrack v5 — Porcelain Light × Linear Graphite × iOS Liquid Glass Design System */
 
 :root {
   color-scheme: dark;
-  --bg: #060a13;
-  --bg-accent-1: rgba(37, 99, 235, 0.22);
-  --bg-accent-2: rgba(6, 182, 212, 0.12);
-  --bg-accent-3: rgba(16, 229, 155, 0.08);
+  --bg: #0b0c0e;
+  --bg-accent-1: rgba(255, 255, 255, 0.03);
+  --bg-accent-2: rgba(59, 130, 246, 0.04);
+  --bg-accent-3: rgba(34, 197, 94, 0.025);
 
-  --field-bg: #0a101e;
-  --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
-  --surface: #0f1727;
-  --surface-2: #162137;
-  --surface-3: #1e2d4a;
-  --surface-hover: #253759;
-  --modal-bg: #121c30;
-  --border: rgba(96, 165, 250, 0.14);
-  --border-strong: rgba(96, 165, 250, 0.28);
-  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.085);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.45), 0 6px 16px rgba(0, 0, 0, 0.26);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.36);
-  --shadow-lg: 0 32px 84px rgba(0, 0, 0, 0.74), 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --field-bg: #0e1014;
+  --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  --surface: #14161a;
+  --surface-2: #1c1f26;
+  --surface-3: #242832;
+  --surface-hover: #2b303c;
+  --modal-bg: #15171c;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 28px 68px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.1);
 
-  --text: #f4f8ff;
-  --text-2: #9eb0cc;
-  --text-3: #647899;
+  --text: #f2f4f8;
+  --text-2: #8b92a0;
+  --text-3: #636a78;
 
   --me: #3b82f6;
   --me-bright: #60a5fa;
-  --me-bg: rgba(59, 130, 246, 0.18);
-  --me-border: rgba(96, 165, 250, 0.4);
-  --me-lane: rgba(59, 130, 246, 0.08);
-  --hero-gradient: linear-gradient(135deg, #1d4ed8 0%, #4f46e5 52%, #0891b2 100%);
+  --me-bg: rgba(59, 130, 246, 0.14);
+  --me-border: rgba(96, 165, 250, 0.3);
+  --me-lane: rgba(59, 130, 246, 0.06);
+  --hero-gradient: linear-gradient(135deg, #1c1f26 0%, #232730 100%);
 
-  --her: #ff5c97;
-  --her-bright: #ff96bc;
-  --her-bg: rgba(255, 92, 151, 0.18);
-  --her-border: rgba(255, 142, 183, 0.42);
+  --her: #e14d7b;
+  --her-bright: #f472b6;
+  --her-bg: rgba(225, 77, 123, 0.14);
+  --her-border: rgba(244, 114, 182, 0.32);
 
-  --mint: #10e59b;
-  --mint-bright: #34d399;
-  --mint-bg: rgba(16, 229, 155, 0.14);
-  --mint-border: rgba(52, 211, 153, 0.36);
+  --mint: #22c55e;
+  --mint-bright: #4ade80;
+  --mint-bg: rgba(34, 197, 94, 0.13);
+  --mint-border: rgba(74, 222, 128, 0.3);
 
-  --amber: #ffb020;
+  --amber: #f59e0b;
   --amber-bright: #fbbf24;
-  --amber-bg: rgba(255, 176, 32, 0.14);
-  --amber-border: rgba(251, 191, 36, 0.36);
+  --amber-bg: rgba(245, 158, 11, 0.13);
+  --amber-border: rgba(251, 191, 36, 0.3);
 
-  --rose: #ff4d6d;
+  --rose: #f43f5e;
   --rose-bright: #fb7185;
-  --rose-bg: rgba(255, 77, 109, 0.15);
-  --rose-border: rgba(251, 113, 133, 0.36);
+  --rose-bg: rgba(244, 63, 94, 0.14);
+  --rose-border: rgba(251, 113, 133, 0.32);
 
-  --sky: #22d3ee;
-  --sky-bg: rgba(34, 211, 238, 0.14);
-  --sky-border: rgba(34, 211, 238, 0.34);
+  --sky: #38bdf8;
+  --sky-bg: rgba(56, 189, 248, 0.13);
+  --sky-border: rgba(56, 189, 248, 0.3);
 
   --violet: #a78bfa;
-  --violet-bg: rgba(167, 139, 250, 0.15);
-  --violet-border: rgba(167, 139, 250, 0.34);
+  --violet-bg: rgba(167, 139, 250, 0.13);
+  --violet-border: rgba(167, 139, 250, 0.3);
 
-  --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --r-xs: 7px;
-  --r-sm: 10px;
-  --r-md: 15px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  --r-xs: 8px;
+  --r-sm: 11px;
+  --r-md: 16px;
   --r-lg: 20px;
-  --r-xl: 24px;
+  --r-xl: 26px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Bharti ("Baby Bloom") — Energetic Baby Rose × Sunset Peach (Dark Velvet) */
+/* Bharti ("Velvet Graphite") — Warm Neutral Charcoal with Restrained Rose Accent */
 [data-theme="dark"][data-member="her"] {
-  --bg: #110812;
-  --bg-accent-1: rgba(255, 61, 133, 0.24);
-  --bg-accent-2: rgba(255, 155, 122, 0.14);
-  --bg-accent-3: rgba(224, 168, 255, 0.09);
+  --bg: #0d0b0e;
+  --bg-accent-1: rgba(244, 114, 182, 0.045);
+  --bg-accent-2: rgba(255, 255, 255, 0.02);
+  --bg-accent-3: rgba(192, 132, 252, 0.025);
 
-  --field-bg: #180c1a;
-  --surface: #1e1121;
-  --surface-2: #2a182e;
-  --surface-3: #38203d;
-  --surface-hover: #44284a;
-  --modal-bg: #221326;
-  --border: rgba(255, 142, 183, 0.16);
-  --border-strong: rgba(255, 142, 183, 0.32);
+  --field-bg: #110e13;
+  --surface: #171319;
+  --surface-2: #211b24;
+  --surface-3: #2b232f;
+  --surface-hover: #352b3a;
+  --modal-bg: #18141b;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
 
-  --text: #fff5f9;
-  --text-2: #d4afc2;
-  --text-3: #977087;
+  --text: #f9f4f7;
+  --text-2: #9f929b;
+  --text-3: #70646c;
 
-  --me: #ff5c97;
-  --me-bright: #ff96bc;
-  --me-bg: rgba(255, 92, 151, 0.2);
-  --me-border: rgba(255, 142, 183, 0.45);
-  --me-lane: rgba(255, 92, 151, 0.09);
-  --hero-gradient: linear-gradient(135deg, #ff3d85 0%, #ff6ea1 52%, #ff9b7a 100%);
+  --me: #e14d7b;
+  --me-bright: #f472b6;
+  --me-bg: rgba(225, 77, 123, 0.16);
+  --me-border: rgba(244, 114, 182, 0.34);
+  --me-lane: rgba(225, 77, 123, 0.06);
+  --hero-gradient: linear-gradient(135deg, #211b24 0%, #2d2130 100%);
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #eef4fd;
-  --bg-accent-1: rgba(37, 99, 235, 0.13);
-  --bg-accent-2: rgba(6, 182, 212, 0.08);
-  --bg-accent-3: rgba(16, 185, 129, 0.05);
+  --bg: #f4f5f7;
+  --bg-accent-1: rgba(37, 99, 235, 0.05);
+  --bg-accent-2: rgba(99, 102, 241, 0.035);
+  --bg-accent-3: rgba(22, 163, 74, 0.025);
 
-  --field-bg: #f5f8fe;
-  --field-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+  --field-bg: #f7f8fa;
+  --field-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
   --surface: #ffffff;
-  --surface-2: #f1f5fc;
-  --surface-3: #e2ebf8;
-  --surface-hover: #d7e4f6;
+  --surface-2: #eceef2;
+  --surface-3: #e2e5ec;
+  --surface-hover: #d8dce6;
   --modal-bg: #ffffff;
-  --border: rgba(30, 64, 175, 0.11);
-  --border-strong: rgba(29, 78, 216, 0.22);
-  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.98);
-  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(37, 99, 235, 0.05);
-  --shadow-md: 0 10px 26px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(37, 99, 235, 0.05);
-  --shadow-lg: 0 28px 70px rgba(15, 23, 42, 0.2), 0 6px 18px rgba(15, 23, 42, 0.1);
+  --border: rgba(15, 23, 42, 0.065);
+  --border-strong: rgba(15, 23, 42, 0.12);
+  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 16px -6px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 24px 60px -10px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
 
-  --text: #0b1426;
-  --text-2: #475a77;
-  --text-3: #6b7f9e;
+  --text: #111318;
+  --text-2: #6b7280;
+  --text-3: #8a919e;
 
   --me: #2563eb;
   --me-bright: #1d4ed8;
-  --me-bg: rgba(37, 99, 235, 0.11);
-  --me-border: rgba(37, 99, 235, 0.3);
-  --me-lane: rgba(37, 99, 235, 0.05);
-  --hero-gradient: linear-gradient(135deg, #2563eb 0%, #4f46e5 52%, #06b6d4 100%);
+  --me-bg: rgba(37, 99, 235, 0.09);
+  --me-border: rgba(37, 99, 235, 0.24);
+  --me-lane: rgba(37, 99, 235, 0.04);
+  --hero-gradient: linear-gradient(135deg, #111318 0%, #1f2430 100%);
 
-  --her: #ff4d8d;
-  --her-bright: #db2777;
-  --her-bg: rgba(255, 77, 141, 0.11);
-  --her-border: rgba(255, 77, 141, 0.3);
+  --her: #e14d7b;
+  --her-bright: #be185d;
+  --her-bg: #fdf2f5;
+  --her-border: rgba(225, 77, 123, 0.24);
 
-  --mint: #059669;
-  --mint-bright: #047857;
-  --mint-bg: rgba(5, 150, 105, 0.1);
-  --mint-border: rgba(5, 150, 105, 0.28);
+  --mint: #16a34a;
+  --mint-bright: #15803d;
+  --mint-bg: #f0fdf4;
+  --mint-border: rgba(22, 163, 74, 0.24);
 
-  --amber: #d97706;
-  --amber-bright: #b45309;
-  --amber-bg: rgba(217, 119, 6, 0.1);
-  --amber-border: rgba(217, 119, 6, 0.28);
+  --amber: #b45309;
+  --amber-bright: #92400e;
+  --amber-bg: #fef3c7;
+  --amber-border: rgba(217, 119, 6, 0.24);
 
-  --rose: #e11d48;
-  --rose-bright: #be123c;
-  --rose-bg: rgba(225, 29, 72, 0.09);
-  --rose-border: rgba(225, 29, 72, 0.26);
+  --rose: #dc2626;
+  --rose-bright: #b91c1c;
+  --rose-bg: #fef2f2;
+  --rose-border: rgba(220, 38, 38, 0.24);
 
   --sky: #0284c7;
-  --sky-bg: rgba(2, 132, 199, 0.09);
-  --sky-border: rgba(2, 132, 199, 0.26);
+  --sky-bg: #eff6ff;
+  --sky-border: rgba(2, 132, 199, 0.22);
 
   --violet: #7c3aed;
-  --violet-bg: rgba(124, 58, 237, 0.09);
-  --violet-border: rgba(124, 58, 237, 0.26);
+  --violet-bg: #f5f3ff;
+  --violet-border: rgba(124, 58, 237, 0.22);
 }
 
-/* Bharti ("Baby Pink Cloud") — Soft Blush Cream × Energetic Baby Rose × Peach (Light) */
+/* Bharti ("Porcelain Rose") — Warm Alabaster with Calm Rose Accent */
 [data-theme="light"][data-member="her"] {
-  --bg: #fff3f7;
-  --bg-accent-1: rgba(255, 71, 133, 0.14);
-  --bg-accent-2: rgba(255, 158, 125, 0.12);
-  --bg-accent-3: rgba(244, 114, 182, 0.07);
+  --bg: #f6f4f6;
+  --bg-accent-1: rgba(225, 77, 123, 0.06);
+  --bg-accent-2: rgba(245, 158, 11, 0.035);
+  --bg-accent-3: rgba(225, 77, 123, 0.025);
 
-  --field-bg: #fff8fa;
+  --field-bg: #faf7f9;
   --surface: #ffffff;
-  --surface-2: #ffeef4;
-  --surface-3: #ffdde9;
-  --surface-hover: #ffcce0;
+  --surface-2: #f1ecef;
+  --surface-3: #e7dfe4;
+  --surface-hover: #ddd3d9;
   --modal-bg: #ffffff;
-  --border: rgba(219, 39, 119, 0.13);
-  --border-strong: rgba(225, 29, 116, 0.26);
-  --shadow-sm: 0 2px 6px rgba(157, 23, 77, 0.07), 0 4px 12px rgba(255, 77, 141, 0.06);
-  --shadow-md: 0 10px 26px rgba(157, 23, 77, 0.1), 0 2px 6px rgba(255, 77, 141, 0.06);
+  --border: rgba(24, 15, 20, 0.065);
+  --border-strong: rgba(24, 15, 20, 0.13);
+  --shadow-sm: 0 1px 2px rgba(24, 15, 20, 0.04), 0 6px 16px -6px rgba(24, 15, 20, 0.06);
+  --shadow-md: 0 8px 24px -6px rgba(24, 15, 20, 0.09), 0 2px 6px rgba(24, 15, 20, 0.04);
 
-  --text: #2c1121;
-  --text-2: #74455e;
-  --text-3: #9f6e89;
+  --text: #161115;
+  --text-2: #6e626a;
+  --text-3: #93878f;
 
-  --me: #ff4d8d;
-  --me-bright: #db2777;
-  --me-bg: rgba(255, 77, 141, 0.12);
-  --me-border: rgba(255, 77, 141, 0.34);
-  --me-lane: rgba(255, 77, 141, 0.06);
-  --hero-gradient: linear-gradient(135deg, #ff4785 0%, #ff729f 52%, #ff9e7d 100%);
+  --me: #e14d7b;
+  --me-bright: #be185d;
+  --me-bg: #fdf2f5;
+  --me-border: rgba(225, 77, 123, 0.26);
+  --me-lane: rgba(225, 77, 123, 0.04);
+  --hero-gradient: linear-gradient(135deg, #e14d7b 0%, #be185d 100%);
 }
 
 /* ---- RESET & BASE ---- */
@@ -3673,18 +3673,39 @@ a {
 
   .mobile-tabbar {
     display: flex;
-    padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    left: 14px;
+    right: 80px;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    padding: 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    backdrop-filter: blur(26px) saturate(185%);
+    -webkit-backdrop-filter: blur(26px) saturate(185%);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md), var(--highlight);
     user-select: none;
     -webkit-touch-callout: none;
   }
 
+  .mobile-fab {
+    display: inline-flex;
+    right: 14px;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: var(--text);
+    color: var(--bg);
+    box-shadow: var(--shadow-md);
+  }
+
   .tab-btn {
-    min-height: 48px;
-    padding: 6px 4px;
-    border-radius: 12px;
-    font-size: 11px;
-    gap: 3px;
-    transition: color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+    min-height: 46px;
+    padding: 5px 4px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    gap: 2px;
+    transition: color 0.16s ease, background 0.18s ease, transform 0.12s var(--ease-spring);
   }
 
   .tab-btn:active {

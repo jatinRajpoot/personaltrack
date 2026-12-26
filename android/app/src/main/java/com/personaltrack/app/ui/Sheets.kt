@@ -46,13 +46,15 @@ object StudioSheets {
         fun refresh(activeKey: String) {
             for ((k, tv) in views) {
                 val active = k == activeKey
+                val activeBg = if (p.isDark) p.surface3 else p.ctaBg
+                val activeFg = if (p.isDark) p.text else p.ctaFg
                 tv.background = ctx.rippleRoundBg(
-                    if (active) accent else p.surface2,
+                    if (active) activeBg else p.fieldBg,
                     p.ripple,
-                    10,
-                    if (active) Color.TRANSPARENT else p.border
+                    11,
+                    if (active) (if (p.isDark) p.borderStrong else Color.TRANSPARENT) else p.border
                 )
-                tv.setTextColor(if (active) Color.WHITE else p.text2)
+                tv.setTextColor(if (active) activeFg else p.text2)
             }
         }
 
@@ -746,7 +748,7 @@ object StudioSheets {
 
             body.addView(ctx.makeFieldLabel("PREFERENCES", p))
             body.addView(ctx.makeText("Theme", 12f, p.text2).apply { setPadding(ctx.dp(2), ctx.dp(4), 0, ctx.dp(4)) })
-            body.addView(makeChipGroup(ctx, p, listOf("dark" to "AMOLED Dark", "light" to "Light"), theme) { theme = it })
+            body.addView(makeChipGroup(ctx, p, listOf("light" to "Porcelain Light", "dark" to "Graphite Dark"), theme) { theme = it })
 
             body.addView(ctx.makeText("Wishlist currency", 12f, p.text2).apply { setPadding(ctx.dp(2), ctx.dp(10), 0, ctx.dp(4)) })
             body.addView(makeChipGroup(ctx, p, StoreSchema.CURRENCIES.map { it to it }, currency) { currency = it })
