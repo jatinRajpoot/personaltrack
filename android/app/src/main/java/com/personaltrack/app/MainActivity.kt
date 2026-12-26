@@ -40,18 +40,23 @@ import com.personaltrack.app.data.WishlistItem
 import com.personaltrack.app.data.WorkItem
 import com.personaltrack.app.notifications.NotificationHelper
 import com.personaltrack.app.ui.ProgressRingView
+import com.personaltrack.app.ui.StudioIconView
 import com.personaltrack.app.ui.StudioPalette
 import com.personaltrack.app.ui.StudioSheets
 import com.personaltrack.app.ui.StudioTheme
 import com.personaltrack.app.ui.circleBg
 import com.personaltrack.app.ui.dp
+import com.personaltrack.app.ui.gradientRoundBg
 import com.personaltrack.app.ui.makeActionButton
 import com.personaltrack.app.ui.makeFieldLabel
 import com.personaltrack.app.ui.makeInput
 import com.personaltrack.app.ui.makePill
 import com.personaltrack.app.ui.makeText
+import com.personaltrack.app.ui.rippleGradientBg
 import com.personaltrack.app.ui.rippleRoundBg
 import com.personaltrack.app.ui.roundBg
+import com.personaltrack.app.ui.topGlowBg
+import java.util.Calendar
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -221,8 +226,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applySystemBars(p: StudioPalette) {
-        window.statusBarColor = p.bg
-        window.navigationBarColor = p.surface
+        window.statusBarColor = p.bgTopGlow
+        window.navigationBarColor = p.bg
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val ctrl = window.insetsController
             val lightFlag = if (p.isDark) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
@@ -230,6 +235,15 @@ class MainActivity : ComponentActivity() {
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = if (p.isDark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+    }
+
+    private fun greetingLabel(): String {
+        val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return when {
+            hr < 12 -> "GOOD MORNING"
+            hr < 17 -> "GOOD AFTERNOON"
+            else -> "GOOD EVENING"
         }
     }
 
@@ -249,10 +263,10 @@ class MainActivity : ComponentActivity() {
     // AUTH / SETUP SCREEN
     // =========================================================================
     private fun renderAuthScreen(errorMsg: String? = null) {
-        val p = StudioTheme.DARK
+        val p = StudioTheme.ME_DARK
         applySystemBars(p)
         rootFrame.removeAllViews()
-        rootFrame.setBackgroundColor(p.bg)
+        rootFrame.background = topGlowBg(p.bgTopGlow, p.bg)
 
         val scroll = ScrollView(this).apply { isFillViewport = true }
         val outer = LinearLayout(this).apply {
@@ -263,27 +277,27 @@ class MainActivity : ComponentActivity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundBg(p.surface, 20, p.borderStrong)
+            background = roundBg(p.surface, 24, p.borderStrong)
+            elevation = dp(8).toFloat()
             setPadding(dp(22), dp(24), dp(22), dp(24))
         }
 
-        // Brand row
         val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val logo = makeText("✓", 15f, Color.WHITE, bold = true).apply {
             gravity = Gravity.CENTER
-            background = roundBg(p.me, 9)
+            background = gradientRoundBg(intArrayOf(p.heroStart, p.her), 11)
         }
-        brandRow.addView(logo, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(10) })
-        brandRow.addView(makeText("PersonalTrack", 18f, p.text, bold = true))
+        brandRow.addView(logo, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) })
+        brandRow.addView(makeText("PersonalTrack", 19f, p.text, bold = true))
         card.addView(brandRow)
 
-        card.addView(makeText(if (isServerConfigured) "Welcome back" else "Set up shared workspace", 22f, p.text, bold = true).apply {
-            setPadding(0, dp(16), 0, dp(4))
+        card.addView(makeText(if (isServerConfigured) "Welcome back" else "Set up shared workspace", 24f, p.text, bold = true).apply {
+            setPadding(0, dp(18), 0, dp(4))
         })
-        card.addView(makeText("Fast offline-first companion with native habit & partner notifications.", 13f, p.text2))
+        card.addView(makeText("Shared Life OS with live energetic themes for both of you.", 13f, p.text2))
 
         if (!errorMsg.isNullOrBlank()) {
             val errView = makeText(errorMsg, 13f, p.rose, bold = true).apply {
@@ -414,7 +428,7 @@ class MainActivity : ComponentActivity() {
     private var syncChipDot: View? = null
 
     private fun updateSyncChipOnly() {
-        val p = StudioTheme.palette(currentState.settings.theme)
+        val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         val tv = syncChipText ?: return
         val dot = syncChipDot ?: return
         when (currentSyncStatus) {
@@ -456,41 +470,51 @@ class MainActivity : ComponentActivity() {
 
     private fun renderMainShell() {
         val state = currentState
-        val p = StudioTheme.palette(state.settings.theme)
+        val p = StudioTheme.palette(state.settings.theme, activeMember)
         applySystemBars(p)
         lastTodayKey = DateUtil.todayKey(state.settings.timezone)
 
         rootFrame.removeAllViews()
-        rootFrame.setBackgroundColor(p.bg)
+        rootFrame.background = topGlowBg(p.bgTopGlow, p.bg)
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        // ---- TOP HEADER BAR ----
+        // ---- TOP HEADER BAR (Seamless Ambient Glass) ----
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(p.surface)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(14), dp(12), dp(14), dp(10))
         }
 
-        // Active user switcher (Me | Her)
+        // Tactile Dual-World Avatar Switcher (Jatin | Bharti)
         val switcher = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = roundBg(p.fieldBg, 11, p.border)
-            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = roundBg(p.surface, 99, p.borderStrong)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         for (uid in listOf("me", "her")) {
             val selected = activeMember == uid
             val name = state.memberName(uid)
-            val fill = if (!selected) Color.TRANSPARENT else if (uid == "her") p.herBg else p.meBg
-            val fg = if (!selected) p.text2 else if (uid == "her") p.herBright else p.meBright
-            val bd = if (!selected) Color.TRANSPARENT else if (uid == "her") p.herBorder else p.meBorder
-            val pill = makeText(name, 12.5f, fg, bold = true).apply {
-                background = rippleRoundBg(fill, p.ripple, 8, bd)
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                isSingleLine = true
+            val initial = name.firstOrNull()?.uppercase() ?: if (uid == "her") "B" else "J"
+            val chipRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = when {
+                    selected && uid == "her" -> rippleGradientBg(
+                        intArrayOf(0xFFFF3D85.toInt(), 0xFFFF8878.toInt()),
+                        0x33FFFFFF,
+                        99
+                    )
+                    selected -> rippleGradientBg(
+                        intArrayOf(0xFF2563EB.toInt(), 0xFF06B6D4.toInt()),
+                        0x33FFFFFF,
+                        99
+                    )
+                    else -> rippleRoundBg(Color.TRANSPARENT, p.ripple, 99)
+                }
+                setPadding(dp(6), dp(5), dp(11), dp(5))
                 setOnClickListener {
                     if (activeMember != uid) {
                         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -500,19 +524,36 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            switcher.addView(pill)
+            val avBg = when {
+                selected -> 0x38FFFFFF
+                uid == "her" -> p.herBg
+                else -> p.meBg
+            }
+            val avFg = when {
+                selected -> Color.WHITE
+                uid == "her" -> p.herBright
+                else -> p.meBright
+            }
+            val avatar = makeText(initial, 10.5f, avFg, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = circleBg(avBg)
+            }
+            chipRow.addView(avatar, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) })
+            chipRow.addView(makeText(name, 12.5f, if (selected) Color.WHITE else p.text2, bold = true).apply {
+                isSingleLine = true
+            })
+            switcher.addView(chipRow)
         }
         topBar.addView(switcher)
 
-        // Spacer
         topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
-        // Sync Chip (tap to force sync)
+        // Compact Sync Pill
         val syncChip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rippleRoundBg(p.surface2, p.ripple, 99, p.border)
-            setPadding(dp(9), dp(6), dp(10), dp(6))
+            background = rippleRoundBg(p.surface, p.ripple, 99, p.border)
+            setPadding(dp(9), dp(7), dp(10), dp(7))
             setOnClickListener {
                 lifecycleScope.launch {
                     val ok = repo.pollVersionAndSync(forceFullPull = true, notifyNewActivity = true)
@@ -531,40 +572,45 @@ class MainActivity : ComponentActivity() {
             marginEnd = dp(6)
         })
 
-        // Notification Bell + Badge
+        // Crisp Vector Bell Button + Badge
         val signedUid = repo.signedInUserId()
         val notifCount = state.unreadActivityCount(signedUid) + state.overdueWorkCount(signedUid, lastTodayKey)
         val bellWrap = FrameLayout(this)
-        val bellBtn = makeText("🔔", 15f, p.text).apply {
-            gravity = Gravity.CENTER
-            background = rippleRoundBg(p.surface2, p.ripple, 10, p.border)
+        val bellBg = FrameLayout(this).apply {
+            background = rippleRoundBg(p.surface, p.ripple, 99, p.border)
             setOnClickListener { openNotificationsSheet() }
         }
-        bellWrap.addView(bellBtn, FrameLayout.LayoutParams(dp(36), dp(36)))
+        bellBg.addView(
+            StudioIconView(this, "bell", p.text),
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+        )
+        bellWrap.addView(bellBg, FrameLayout.LayoutParams(dp(36), dp(36)))
         if (notifCount > 0) {
             val badge = makeText(if (notifCount > 9) "9+" else notifCount.toString(), 9.5f, Color.WHITE, bold = true).apply {
                 gravity = Gravity.CENTER
                 background = circleBg(p.rose)
-                setPadding(dp(4), 0, dp(4), 0)
+                setPadding(dp(3), 0, dp(3), 0)
             }
-            bellWrap.addView(badge, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END))
+            bellWrap.addView(badge, FrameLayout.LayoutParams(dp(17), dp(17), Gravity.TOP or Gravity.END))
         }
         topBar.addView(bellWrap, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) })
 
-        // Settings Gear
-        val settingsBtn = makeText("⚙", 16f, p.text2).apply {
-            gravity = Gravity.CENTER
-            background = rippleRoundBg(p.surface2, p.ripple, 10, p.border)
+        // Crisp Vector Settings Button
+        val settingsBtn = FrameLayout(this).apply {
+            background = rippleRoundBg(p.surface, p.ripple, 99, p.border)
             setOnClickListener { openSettingsSheet() }
         }
+        settingsBtn.addView(
+            StudioIconView(this, "settings", p.text2),
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+        )
         topBar.addView(settingsBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
 
         column.addView(topBar)
-        column.addView(View(this).apply { setBackgroundColor(p.border) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
         // ---- SWIPE-TO-REFRESH BODY ----
         val swipe = SwipeRefreshLayout(this).apply {
-            setColorSchemeColors(p.me, p.her, p.mint)
+            setColorSchemeColors(p.accent, p.heroEnd, p.mint)
             setProgressBackgroundColorSchemeColor(p.surface2)
             setOnRefreshListener {
                 lifecycleScope.launch {
@@ -576,7 +622,7 @@ class MainActivity : ComponentActivity() {
         val bodyScroll = ScrollView(this).apply { isFillViewport = true }
         val bodyContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(96))
+            setPadding(dp(16), dp(6), dp(16), dp(114))
         }
 
         when (activeTab) {
@@ -589,47 +635,62 @@ class MainActivity : ComponentActivity() {
         swipe.addView(bodyScroll)
         column.addView(swipe, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // ---- BOTTOM 3-TAB NAVIGATION BAR ----
-        column.addView(View(this).apply { setBackgroundColor(p.border) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-        val tabBar = LinearLayout(this).apply {
+        // ---- FLOATING GLASS PILL BOTTOM DOCK ----
+        rootFrame.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        val dock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(p.surface)
-            setPadding(dp(8), dp(6), dp(8), dp(10))
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundBg(p.dockBg, 26, p.borderStrong)
+            elevation = dp(12).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         val activeWork = state.activeWorkCount()
         val tabs = listOf(
-            Triple("habits", "✓  Habits", 0),
-            Triple("work", "💼  Work", activeWork),
-            Triple("wishlist", "♥  Wishlist", 0)
+            Triple("habits", "Habits", "check_box"),
+            Triple("work", if (activeWork > 0) "Work ($activeWork)" else "Work", "work"),
+            Triple("wishlist", "Wishlist", "heart")
         )
-        for ((key, label, count) in tabs) {
+        for ((key, label, iconKind) in tabs) {
             val sel = activeTab == key
-            val display = if (count > 0) "$label ($count)" else label
-            val btn = makeText(display, 13f, if (sel) p.meBright else p.text2, bold = sel).apply {
+            val tabItem = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                background = rippleRoundBg(if (sel) p.meBg else Color.TRANSPARENT, p.ripple, 12, if (sel) p.meBorder else Color.TRANSPARENT)
-                setPadding(dp(6), dp(10), dp(6), dp(10))
+                background = if (sel) {
+                    rippleGradientBg(intArrayOf(p.heroStart, p.heroEnd), 0x33FFFFFF, 20)
+                } else {
+                    rippleRoundBg(Color.TRANSPARENT, p.ripple, 20)
+                }
+                setPadding(dp(8), dp(11), dp(8), dp(11))
                 setOnClickListener {
                     if (activeTab != key) {
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         activeTab = key
                         renderMainShell()
                     }
                 }
             }
-            tabBar.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(4)
-                marginEnd = dp(4)
+            val fgColor = if (sel) Color.WHITE else p.text2
+            tabItem.addView(
+                StudioIconView(this, iconKind, fgColor),
+                LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
+            )
+            tabItem.addView(makeText(label, 12.5f, fgColor, bold = sel).apply { isSingleLine = true })
+            dock.addView(tabItem, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(2)
+                marginEnd = dp(2)
             })
         }
-        column.addView(tabBar)
-        rootFrame.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        rootFrame.addView(dock, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+            marginStart = dp(16)
+            marginEnd = dp(16)
+            bottomMargin = dp(14)
+        })
 
-        // ---- FLOATING ACTION BUTTON (+) ----
-        val fabColor = if (activeTab == "habits" && activeMember == "her") p.her else p.me
-        val fab = makeText("+", 26f, Color.WHITE, bold = false).apply {
-            gravity = Gravity.CENTER
-            elevation = dp(6).toFloat()
-            background = rippleRoundBg(fabColor, p.ripple, 28)
+        // ---- LUMINOUS GRADIENT FLOATING ACTION BUTTON (+) ----
+        val fab = FrameLayout(this).apply {
+            elevation = dp(10).toFloat()
+            background = rippleGradientBg(intArrayOf(p.heroStart, p.heroEnd), 0x44FFFFFF, 28, 0x38FFFFFF)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 when (activeTab) {
@@ -639,9 +700,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        rootFrame.addView(fab, FrameLayout.LayoutParams(dp(54), dp(54), Gravity.BOTTOM or Gravity.END).apply {
+        fab.addView(
+            StudioIconView(this, "plus", Color.WHITE),
+            FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+        )
+        rootFrame.addView(fab, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.END).apply {
             marginEnd = dp(18)
-            bottomMargin = dp(74)
+            bottomMargin = dp(82)
         })
 
         // ---- UNDO SNACKBAR ----
@@ -656,7 +721,7 @@ class MainActivity : ComponentActivity() {
                 setPadding(dp(14), dp(11), dp(10), dp(11))
             }
             bar.addView(makeText(uMsg, 13f, p.text), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val undoBtn = makePill("Undo", p, p.meBg, p.meBright, p.meBorder, sizeSp = 12.5f, padH = 12, padV = 6)
+            val undoBtn = makePill("Undo", p, p.accentBg, p.accentBright, p.accentBorder, sizeSp = 12.5f, padH = 12, padV = 6)
             undoBtn.setOnClickListener {
                 undoJob?.cancel()
                 undoMessage = null
@@ -704,79 +769,119 @@ class MainActivity : ComponentActivity() {
         }
         val rate7 = if (total7 > 0) Math.round((done7.toDouble() / total7.toDouble()) * 100.0).toInt() else 0
 
-        // Header
-        container.addView(makeText(DateUtil.formatFullDayLabel(today).uppercase(), 11f, p.text3, bold = true))
-        container.addView(makeText("${member.name}'s Habits", 22f, p.text, bold = true).apply {
-            setPadding(0, dp(2), 0, dp(12))
+        // Energetic Greeting Eyebrow + Headline
+        container.addView(
+            makeText("${greetingLabel()} · ${DateUtil.formatFullDayLabel(today).uppercase()}", 10.5f, p.accentBright, bold = true).apply {
+                letterSpacing = 0.08f
+            }
+        )
+        container.addView(makeText("${member.name}'s Daily Flow", 25f, p.text, bold = true).apply {
+            setPadding(0, dp(2), 0, dp(14))
         })
 
-        // Hero Progress Card
+        // 24dp Energetic Multi-Stop Gradient Hero Momentum Card
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundBg(p.surface, 16, p.borderStrong)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = gradientRoundBg(intArrayOf(p.heroStart, p.heroMid, p.heroEnd), 24, 0x36FFFFFF)
+            elevation = dp(8).toFloat()
+            setPadding(dp(18), dp(18), dp(18), dp(18))
         }
         val ring = ProgressRingView(this).apply {
-            configure(pctToday, p.surface3, accent, p.text)
+            configure(
+                percent = pctToday,
+                trackColor = 0x3BFFFFFF,
+                fillColor = Color.WHITE,
+                labelColor = Color.WHITE,
+                fillEnd = if (p.isHer) 0xFFFFF0D4.toInt() else 0xFFA7F3D0.toInt()
+            )
         }
-        hero.addView(ring, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(14) })
+        hero.addView(ring, LinearLayout.LayoutParams(dp(68), dp(68)).apply { marginEnd = dp(16) })
+
         val heroMid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        heroMid.addView(makeText("$doneToday of $totalToday done today", 16f, p.text, bold = true))
-        val subText = when {
-            totalToday == 0 -> "Tap + to create your first habit"
-            doneToday == totalToday -> "Perfect day for ${member.name}!"
-            else -> "${totalToday - doneToday} remaining · 7d rate $rate7%"
+        val vibeBadge = when {
+            totalToday == 0 -> if (p.isHer) "BABY BLOOM · READY" else "KINETIC MODE · READY"
+            doneToday == totalToday -> if (p.isHer) "GLOWING · 100% COMPLETE" else "CLEAN SWEEP · 100%"
+            pctToday >= 60 -> if (p.isHer) "ON A ROLL · KEEP GLOWING" else "MOMENTUM LOCKED"
+            else -> if (p.isHer) "BABY BLOOM · TODAY" else "KINETIC FLOW · TODAY"
         }
-        heroMid.addView(makeText(subText, 12.5f, p.text2).apply { setPadding(0, dp(2), 0, 0) })
+        heroMid.addView(
+            makeText(vibeBadge, 10f, 0xEEFFFFFF.toInt(), bold = true).apply {
+                background = roundBg(0x2EFFFFFF, 99)
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+                letterSpacing = 0.06f
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        heroMid.addView(makeText("$doneToday of $totalToday done", 20f, Color.WHITE, bold = true).apply {
+            setPadding(0, dp(6), 0, dp(2))
+        })
+        val subText = when {
+            totalToday == 0 -> "Add your first daily ritual below"
+            doneToday == totalToday -> "Every habit checked off for ${member.name}!"
+            else -> "${totalToday - doneToday} left today · 7d consistency $rate7%"
+        }
+        heroMid.addView(makeText(subText, 12.5f, 0xE6FFFFFF.toInt()))
         hero.addView(heroMid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         container.addView(hero, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(10)
+            bottomMargin = dp(12)
         })
 
-        // Secondary Bento Row (Best Streak + Partner Glance)
+        // 3-Tile Glass Bento Stat Row (Streak · 7-Day Rate · Partner Switch)
         val miniRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
         val streakCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundBg(p.surface, 14, p.border)
-            setPadding(dp(13), dp(11), dp(13), dp(11))
+            background = roundBg(p.surface, 18, p.border)
+            setPadding(dp(13), dp(12), dp(13), dp(12))
         }
-        streakCard.addView(makeText("🔥 Best Streak", 11.5f, p.amber, bold = true))
-        streakCard.addView(makeText("${bestStreak}d", 19f, p.text, bold = true).apply { setPadding(0, dp(2), 0, 0) })
-        miniRow.addView(streakCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        streakCard.addView(makeText("STREAK", 10f, p.amber, bold = true).apply { letterSpacing = 0.06f })
+        streakCard.addView(makeText("${bestStreak}d", 20f, p.text, bold = true).apply { setPadding(0, dp(3), 0, 0) })
+        miniRow.addView(streakCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = dp(8) })
 
+        val rateCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(p.surface, 18, p.border)
+            setPadding(dp(13), dp(12), dp(13), dp(12))
+        }
+        rateCard.addView(makeText("7D RATE", 10f, p.accentBright, bold = true).apply { letterSpacing = 0.06f })
+        rateCard.addView(makeText("$rate7%", 20f, p.text, bold = true).apply { setPadding(0, dp(3), 0, 0) })
+        miniRow.addView(rateCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginEnd = dp(8) })
+
+        val partnerColor = if (partnerId == "her") p.herBright else p.meBright
         val partnerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rippleRoundBg(p.surface, p.ripple, 14, p.border)
-            setPadding(dp(13), dp(11), dp(13), dp(11))
+            background = rippleRoundBg(p.surface, p.ripple, 18, if (partnerId == "her") p.herBorder else p.meBorder)
+            setPadding(dp(13), dp(12), dp(13), dp(12))
             setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 activeMember = partnerId
                 quickAssignTo = partnerId
                 renderMainShell()
             }
         }
-        partnerCard.addView(makeText("${state.memberName(partnerId)} today  →", 11.5f, if (partnerId == "her") p.herBright else p.meBright, bold = true))
-        partnerCard.addView(makeText("$pDone / $pTotal", 19f, p.text, bold = true).apply { setPadding(0, dp(2), 0, 0) })
-        miniRow.addView(partnerCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        partnerCard.addView(makeText("${state.memberName(partnerId).uppercase()} →", 10f, partnerColor, bold = true).apply { letterSpacing = 0.05f })
+        partnerCard.addView(makeText("$pDone / $pTotal", 20f, p.text, bold = true).apply { setPadding(0, dp(3), 0, 0) })
+        miniRow.addView(partnerCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
         container.addView(miniRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(12)
         })
 
-        // Quick Add Habit Bar
+        // Sleek Quick Add Habit Bar
         val quickBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundBg(p.surface, 14, p.borderStrong)
-            setPadding(dp(10), dp(6), dp(6), dp(6))
+            background = roundBg(p.surface, 18, p.borderStrong)
+            setPadding(dp(14), dp(6), dp(7), dp(6))
         }
         val qInput = EditText(this).apply {
-            hint = "Quick add habit for ${member.name}…"
+            hint = "New habit for ${member.name}…"
             setHintTextColor(p.text3)
             setTextColor(p.text)
             textSize = 14f
             background = null
             isSingleLine = true
-            setPadding(dp(4), dp(8), dp(8), dp(8))
+            setPadding(dp(2), dp(8), dp(8), dp(8))
         }
         val qAddBtn = makeActionButton("Add", p, primary = true, accentColor = accent, heightDp = 36)
         qAddBtn.setOnClickListener {
@@ -791,87 +896,94 @@ class MainActivity : ComponentActivity() {
         quickBar.addView(qInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         quickBar.addView(qAddBtn)
         container.addView(quickBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(12)
+            bottomMargin = dp(14)
         })
 
         if (habits.isEmpty()) {
-            container.addView(makeEmptyCard("No habits for ${member.name} yet", "Add 2 or 3 daily habits above to start tracking streaks and reminders.", p))
+            container.addView(makeEmptyCard("No habits for ${member.name} yet", "Add 2 or 3 daily rituals above to light up your streaks.", p))
             return
         }
 
-        // Habit Cards with interactive 7-day strip
+        // Elevated Tactile Habit Cards with animated Check & 7-Day Pill Strip
         for (h in habits) {
             val isDoneToday = state.isHabitDone(uid, h.id, today)
             val streak = state.habitStreak(uid, h.id, today)
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = roundBg(p.surface, 16, if (isDoneToday) accentBorder else p.border)
-                setPadding(dp(13), dp(13), dp(13), dp(11))
+                background = roundBg(
+                    if (isDoneToday) p.surface2 else p.surface,
+                    20,
+                    if (isDoneToday) accentBorder else p.border
+                )
+                setPadding(dp(15), dp(14), dp(14), dp(13))
             }
 
             val top = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val checkCircle = makeText(if (isDoneToday) "✓" else "", 15f, Color.WHITE, bold = true).apply {
+            val checkCircle = makeText(if (isDoneToday) "✓" else "", 16f, Color.WHITE, bold = true).apply {
                 gravity = Gravity.CENTER
-                background = circleBg(
-                    if (isDoneToday) accent else p.fieldBg,
-                    if (isDoneToday) accent else p.borderStrong,
-                    2
-                )
-                setOnClickListener {
+                background = if (isDoneToday) {
+                    gradientRoundBg(intArrayOf(p.heroStart, p.heroEnd), 99)
+                } else {
+                    circleBg(p.fieldBg, p.borderStrong, 2)
+                }
+                setOnClickListener { v ->
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    v.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90L).withEndAction {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
+                    }.start()
                     repo.mutate { st -> st.toggleHabitDone(uid, h.id, today) }
                 }
             }
-            top.addView(checkCircle, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(12) })
+            top.addView(checkCircle, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(13) })
 
             val info = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setOnClickListener { openAddOrEditHabit(h) }
             }
-            val titleTv = makeText(h.title, 15f, if (isDoneToday) p.text2 else p.text, bold = true).apply {
+            val titleTv = makeText(h.title, 15.5f, if (isDoneToday) p.text2 else p.text, bold = true).apply {
                 if (isDoneToday) paintFlags = paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
             }
             info.addView(titleTv)
 
             val badges = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(4), 0, 0)
+                setPadding(0, dp(5), 0, 0)
             }
-            badges.addView(makePill(h.timeHint, p, p.surface2, p.text2, p.border, 10.5f, 7, 2))
+            badges.addView(makePill(h.timeHint, p, p.surface2, p.text2, p.border, 10.5f, 8, 2))
             if (h.reminderTime.isNotEmpty()) {
                 badges.addView(
-                    makePill("🔔 ${h.reminderTime}", p, p.skyBg, p.sky, Color.TRANSPARENT, 10.5f, 7, 2),
+                    makePill(h.reminderTime, p, p.skyBg, p.sky, Color.TRANSPARENT, 10.5f, 8, 2),
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(5) }
                 )
             }
             if (streak > 0) {
                 badges.addView(
-                    makePill("🔥 ${streak}d", p, p.amberBg, p.amber, p.amberBorder, 10.5f, 7, 2),
+                    makePill("🔥 ${streak}d", p, p.amberBg, p.amber, p.amberBorder, 10.5f, 8, 2),
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(5) }
                 )
             }
             info.addView(badges)
             if (h.note.isNotEmpty()) {
-                info.addView(makeText(h.note, 12f, p.text3).apply { setPadding(0, dp(3), 0, 0) })
+                info.addView(makeText(h.note, 12f, p.text3).apply { setPadding(0, dp(4), 0, 0) })
             }
             top.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-            val editBtn = makeText("✎", 15f, p.text3).apply {
-                gravity = Gravity.CENTER
-                background = rippleRoundBg(Color.TRANSPARENT, p.ripple, 8)
+            val editBtn = FrameLayout(this).apply {
+                background = rippleRoundBg(Color.TRANSPARENT, p.ripple, 10)
                 setOnClickListener { openAddOrEditHabit(h) }
             }
+            editBtn.addView(StudioIconView(this, "edit", p.text3), FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
             top.addView(editBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
             card.addView(top)
 
-            // 7-day tap strip
+            // 7-day tap pill strip
             val strip = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(10), 0, 0)
+                setPadding(0, dp(12), 0, 0)
             }
             for (dk in days) {
                 val done = state.isHabitDone(uid, h.id, dk)
@@ -884,7 +996,7 @@ class MainActivity : ComponentActivity() {
                         repo.mutate { st -> st.toggleHabitDone(uid, h.id, dk) }
                     }
                 }
-                dayCol.addView(makeText(DateUtil.weekdayTwo(dk), 10f, if (isToday) accent else p.text3, bold = isToday))
+                dayCol.addView(makeText(DateUtil.weekdayTwo(dk), 10f, if (isToday) p.accentBright else p.text3, bold = isToday))
                 val box = makeText(
                     if (done) "✓" else DateUtil.dayNumber(dk),
                     11.5f,
@@ -892,11 +1004,11 @@ class MainActivity : ComponentActivity() {
                     bold = done || isToday
                 ).apply {
                     gravity = Gravity.CENTER
-                    background = roundBg(
-                        if (done) accent else if (isToday) accentBg else p.fieldBg,
-                        9,
-                        if (done) Color.TRANSPARENT else if (isToday) accentBorder else p.border
-                    )
+                    background = when {
+                        done -> gradientRoundBg(intArrayOf(p.heroStart, p.heroEnd), 11)
+                        isToday -> roundBg(accentBg, 11, accentBorder)
+                        else -> roundBg(p.fieldBg, 11, p.border)
+                    }
                 }
                 dayCol.addView(box, LinearLayout.LayoutParams(dp(34), dp(32)).apply { topMargin = dp(4) })
                 strip.addView(dayCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -904,7 +1016,7 @@ class MainActivity : ComponentActivity() {
             card.addView(strip)
 
             container.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(11)
             })
         }
     }
@@ -926,21 +1038,44 @@ class MainActivity : ComponentActivity() {
             workProject = "all"
         }
 
-        // Header
+        // Energetic Work Header + Gradient Focus Banner
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(12))
         }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(makeText("TWO-WAY WORKSPACE", 11f, p.text3, bold = true))
-        titleCol.addView(makeText("Work", 22f, p.text, bold = true))
+        titleCol.addView(makeText("TWO-WAY WORKSPACE", 10.5f, p.accentBright, bold = true).apply { letterSpacing = 0.08f })
+        titleCol.addView(makeText("Work", 25f, p.text, bold = true))
         head.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val addProjBtn = makePill("+ Project", p, p.surface, p.text, p.borderStrong, 12f, 12, 7, 10).apply {
+        val addProjBtn = makePill("+ Project", p, p.accentBg, p.accentBright, p.accentBorder, 12f, 13, 8, 99).apply {
             setOnClickListener { openAddOrEditProject(null) }
         }
         head.addView(addProjBtn)
         container.addView(head)
+
+        val myActiveCnt = state.workItems.count { it.assignedTo == myId && it.status != "done" }
+        val dueTodayCnt = state.workItems.count { it.status != "done" && it.dueDate == today }
+        val overdueCnt = state.workItems.count { it.status != "done" && it.dueDate.isNotEmpty() && it.dueDate < today }
+        val workBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = gradientRoundBg(intArrayOf(p.heroStart, p.heroMid, p.heroEnd), 22, 0x36FFFFFF)
+            elevation = dp(6).toFloat()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val wbLeft = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wbLeft.addView(makeText("${state.memberName(myId).uppercase()}'S FOCUS", 10f, 0xDDFFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
+        wbLeft.addView(makeText("$myActiveCnt active tasks", 19f, Color.WHITE, bold = true).apply { setPadding(0, dp(2), 0, 0) })
+        val subFocus = buildString {
+            append(if (dueTodayCnt > 0) "$dueTodayCnt due today" else "Clear today")
+            if (overdueCnt > 0) append(" · $overdueCnt overdue")
+        }
+        wbLeft.addView(makeText(subFocus, 12f, 0xE6FFFFFF.toInt()))
+        workBanner.addView(wbLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        container.addView(workBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(12)
+        })
 
         // Project Rail
         if (state.projects.isNotEmpty()) {
@@ -1363,19 +1498,23 @@ class MainActivity : ComponentActivity() {
         val boughtCount = scoped.count { it.status == "bought" }
         val wantedTotal = scoped.filter { it.status == "wanted" && it.price != null }.sumOf { it.price ?: 0.0 }
 
-        container.addView(makeText("SHARED & PERSONAL", 11f, p.text3, bold = true))
-        container.addView(makeText("Wishlist", 22f, p.text, bold = true).apply { setPadding(0, dp(2), 0, dp(10)) })
+        // Energetic Wishlist Summary Banner
+        container.addView(makeText("SHARED & PERSONAL", 10.5f, p.accentBright, bold = true).apply { letterSpacing = 0.08f })
+        container.addView(makeText("Wishlist", 25f, p.text, bold = true).apply { setPadding(0, dp(2), 0, dp(12)) })
 
         if (wantedTotal > 0.0) {
             val totalCard = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = roundBg(p.surface, 14, p.borderStrong)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = gradientRoundBg(intArrayOf(p.heroStart, p.heroMid, p.heroEnd), 22, 0x36FFFFFF)
+                elevation = dp(6).toFloat()
+                setPadding(dp(18), dp(16), dp(18), dp(16))
             }
-            totalCard.addView(makeText("Wanted total ($wantedCount)", 13f, p.text2, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            totalCard.addView(makeText(DateUtil.formatMoney(wantedTotal, cur), 18f, p.text, bold = true))
-            container.addView(totalCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+            val leftCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            leftCol.addView(makeText("WANTED TOTAL · $wantedCount ITEMS", 10f, 0xDDFFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
+            leftCol.addView(makeText(DateUtil.formatMoney(wantedTotal, cur), 24f, Color.WHITE, bold = true).apply { setPadding(0, dp(3), 0, 0) })
+            totalCard.addView(leftCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            container.addView(totalCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
         }
 
         container.addView(
@@ -1504,7 +1643,7 @@ class MainActivity : ComponentActivity() {
     // SHEET LAUNCHERS
     // =========================================================================
     private fun openAddOrEditHabit(habit: Habit?) {
-        val p = StudioTheme.palette(currentState.settings.theme)
+        val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         val uid = activeMember
         StudioSheets.showHabitSheet(
             this, p, currentState, uid, habit,
@@ -1560,7 +1699,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAddOrEditWork(item: WorkItem?) {
-        val p = StudioTheme.palette(currentState.settings.theme)
+        val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         val myId = activeMember
         val defaultProj = if (workProject != "all" && workProject != "standalone") workProject else null
         val today = lastTodayKey
@@ -1637,7 +1776,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAddOrEditProject(project: Project?) {
-        val p = StudioTheme.palette(currentState.settings.theme)
+        val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         val archiveHandler: (() -> Unit)? = project?.let { target ->
             {
                 val archiving = target.status != "archived"
@@ -1693,7 +1832,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAddOrEditWish(item: WishlistItem?) {
-        val p = StudioTheme.palette(currentState.settings.theme)
+        val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         val uid = activeMember
         StudioSheets.showWishSheet(
             this, p, currentState, uid, item,
@@ -1742,7 +1881,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openNotificationsSheet() {
-        val p = StudioTheme.palette(currentState.settings.theme)
+        val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         val uid = repo.signedInUserId()
         StudioSheets.showNotificationsSheet(
             this, p, currentState, uid,
@@ -1761,7 +1900,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openSettingsSheet() {
-        val p = StudioTheme.palette(currentState.settings.theme)
+        val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         StudioSheets.showSettingsSheet(
             this, p, repo, currentState,
             onSaveSettings = { theme, currency, timezone, notif ->
@@ -1800,10 +1939,10 @@ class MainActivity : ComponentActivity() {
             val sel = key == selected
             val pill = makePill(
                 label, p,
-                if (sel) p.meBg else p.surface,
-                if (sel) p.meBright else p.text2,
-                if (sel) p.meBorder else p.border,
-                12f, 11, 6, 9
+                if (sel) p.accentBg else p.surface,
+                if (sel) p.accentBright else p.text2,
+                if (sel) p.accentBorder else p.border,
+                12f, 12, 6, 99
             )
             pill.setOnClickListener { onSelect(key) }
             row.addView(pill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1818,10 +1957,13 @@ class MainActivity : ComponentActivity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundBg(p.fieldBg, 11, p.border)
-            setPadding(dp(11), dp(4), dp(8), dp(4))
+            background = roundBg(p.surface, 15, p.border)
+            setPadding(dp(12), dp(4), dp(8), dp(4))
         }
-        box.addView(makeText("⌕", 15f, p.text3).apply { setPadding(0, 0, dp(6), 0) })
+        box.addView(
+            StudioIconView(this, "search", p.text3),
+            LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) }
+        )
         val inp = EditText(this).apply {
             hint = hintText
             setText(value)

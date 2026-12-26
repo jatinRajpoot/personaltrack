@@ -634,9 +634,16 @@
   // ---- Theme ----
   function applyTheme(theme) {
     const next = theme === 'light' ? 'light' : 'dark';
+    const member = (app.ui && app.ui.activeUser) || 'me';
     document.documentElement.setAttribute('data-theme', next);
+    document.documentElement.setAttribute('data-member', member === 'her' ? 'her' : 'me');
     const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', next === 'light' ? '#eef1f6' : '#07080d');
+    if (metaTheme) {
+      const color = next === 'light'
+        ? (member === 'her' ? '#fff3f7' : '#eef4fd')
+        : (member === 'her' ? '#110812' : '#060a13');
+      metaTheme.setAttribute('content', color);
+    }
     const btn = $('themeToggleBtn');
     if (btn) {
       btn.innerHTML = next === 'light' ? ICONS.moon : ICONS.sun;
@@ -1573,6 +1580,17 @@
     });
 
     const activeId = currentUserId();
+    document.documentElement.setAttribute('data-member', activeId === 'her' ? 'her' : 'me');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      metaTheme.setAttribute(
+        'content',
+        isLight
+          ? (activeId === 'her' ? '#fff3f7' : '#eef4fd')
+          : (activeId === 'her' ? '#110812' : '#060a13')
+      );
+    }
     const meName = memberName('me');
     const herName = memberName('her');
 

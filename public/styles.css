@@ -1,133 +1,193 @@
-/* PersonalTrack v3 — High-Craft Studio Design System */
+/* PersonalTrack v4 — Dual Energetic Studio Design System (Electric Kinetic × Baby Bloom) */
 
 :root {
   color-scheme: dark;
-  --bg: #07080d;
-  --bg-accent-1: rgba(99, 102, 241, 0.11);
-  --bg-accent-2: rgba(236, 72, 153, 0.06);
-  --bg-accent-3: rgba(16, 185, 129, 0.045);
+  --bg: #060a13;
+  --bg-accent-1: rgba(37, 99, 235, 0.22);
+  --bg-accent-2: rgba(6, 182, 212, 0.12);
+  --bg-accent-3: rgba(16, 229, 155, 0.08);
 
-  --field-bg: #0b0d14;
+  --field-bg: #0a101e;
   --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
-  --surface: #12151f;
-  --surface-2: #181c28;
-  --surface-3: #202636;
-  --surface-hover: #262d40;
-  --modal-bg: #171b27;
-  --border: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.075);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(0, 0, 0, 0.24);
-  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.34);
-  --shadow-lg: 0 32px 84px rgba(0, 0, 0, 0.72), 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --surface: #0f1727;
+  --surface-2: #162137;
+  --surface-3: #1e2d4a;
+  --surface-hover: #253759;
+  --modal-bg: #121c30;
+  --border: rgba(96, 165, 250, 0.14);
+  --border-strong: rgba(96, 165, 250, 0.28);
+  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.45), 0 6px 16px rgba(0, 0, 0, 0.26);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 32px 84px rgba(0, 0, 0, 0.74), 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 
-  --text: #f5f6f8;
-  --text-2: #a3aab8;
-  --text-3: #70798b;
+  --text: #f4f8ff;
+  --text-2: #9eb0cc;
+  --text-3: #647899;
 
-  --me: #6366f1;
-  --me-bright: #8b93fa;
-  --me-bg: rgba(99, 102, 241, 0.14);
-  --me-border: rgba(129, 140, 248, 0.32);
-  --me-lane: rgba(99, 102, 241, 0.065);
+  --me: #3b82f6;
+  --me-bright: #60a5fa;
+  --me-bg: rgba(59, 130, 246, 0.18);
+  --me-border: rgba(96, 165, 250, 0.4);
+  --me-lane: rgba(59, 130, 246, 0.08);
+  --hero-gradient: linear-gradient(135deg, #1d4ed8 0%, #4f46e5 52%, #0891b2 100%);
 
-  --her: #ec4899;
-  --her-bright: #f472b6;
-  --her-bg: rgba(236, 72, 153, 0.13);
-  --her-border: rgba(244, 114, 182, 0.32);
+  --her: #ff5c97;
+  --her-bright: #ff96bc;
+  --her-bg: rgba(255, 92, 151, 0.18);
+  --her-border: rgba(255, 142, 183, 0.42);
 
-  --mint: #10b981;
+  --mint: #10e59b;
   --mint-bright: #34d399;
-  --mint-bg: rgba(16, 185, 129, 0.13);
-  --mint-border: rgba(52, 211, 153, 0.32);
+  --mint-bg: rgba(16, 229, 155, 0.14);
+  --mint-border: rgba(52, 211, 153, 0.36);
 
-  --amber: #f59e0b;
+  --amber: #ffb020;
   --amber-bright: #fbbf24;
-  --amber-bg: rgba(245, 158, 11, 0.12);
-  --amber-border: rgba(251, 191, 36, 0.3);
+  --amber-bg: rgba(255, 176, 32, 0.14);
+  --amber-border: rgba(251, 191, 36, 0.36);
 
-  --rose: #f43f5e;
+  --rose: #ff4d6d;
   --rose-bright: #fb7185;
-  --rose-bg: rgba(244, 63, 94, 0.13);
-  --rose-border: rgba(251, 113, 133, 0.32);
+  --rose-bg: rgba(255, 77, 109, 0.15);
+  --rose-border: rgba(251, 113, 133, 0.36);
 
-  --sky: #38bdf8;
-  --sky-bg: rgba(56, 189, 248, 0.12);
-  --sky-border: rgba(56, 189, 248, 0.3);
+  --sky: #22d3ee;
+  --sky-bg: rgba(34, 211, 238, 0.14);
+  --sky-border: rgba(34, 211, 238, 0.34);
 
   --violet: #a78bfa;
-  --violet-bg: rgba(167, 139, 250, 0.13);
-  --violet-border: rgba(167, 139, 250, 0.3);
+  --violet-bg: rgba(167, 139, 250, 0.15);
+  --violet-border: rgba(167, 139, 250, 0.34);
 
   --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --r-xs: 6px;
-  --r-sm: 9px;
-  --r-md: 13px;
-  --r-lg: 17px;
-  --r-xl: 22px;
+  --r-xs: 7px;
+  --r-sm: 10px;
+  --r-md: 15px;
+  --r-lg: 20px;
+  --r-xl: 24px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+/* Bharti ("Baby Bloom") — Energetic Baby Rose × Sunset Peach (Dark Velvet) */
+[data-theme="dark"][data-member="her"] {
+  --bg: #110812;
+  --bg-accent-1: rgba(255, 61, 133, 0.24);
+  --bg-accent-2: rgba(255, 155, 122, 0.14);
+  --bg-accent-3: rgba(224, 168, 255, 0.09);
+
+  --field-bg: #180c1a;
+  --surface: #1e1121;
+  --surface-2: #2a182e;
+  --surface-3: #38203d;
+  --surface-hover: #44284a;
+  --modal-bg: #221326;
+  --border: rgba(255, 142, 183, 0.16);
+  --border-strong: rgba(255, 142, 183, 0.32);
+
+  --text: #fff5f9;
+  --text-2: #d4afc2;
+  --text-3: #977087;
+
+  --me: #ff5c97;
+  --me-bright: #ff96bc;
+  --me-bg: rgba(255, 92, 151, 0.2);
+  --me-border: rgba(255, 142, 183, 0.45);
+  --me-lane: rgba(255, 92, 151, 0.09);
+  --hero-gradient: linear-gradient(135deg, #ff3d85 0%, #ff6ea1 52%, #ff9b7a 100%);
+}
+
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #eef1f6;
-  --bg-accent-1: rgba(99, 102, 241, 0.07);
-  --bg-accent-2: rgba(236, 72, 153, 0.045);
-  --bg-accent-3: rgba(16, 185, 129, 0.035);
+  --bg: #eef4fd;
+  --bg-accent-1: rgba(37, 99, 235, 0.13);
+  --bg-accent-2: rgba(6, 182, 212, 0.08);
+  --bg-accent-3: rgba(16, 185, 129, 0.05);
 
-  --field-bg: #f6f7fb;
+  --field-bg: #f5f8fe;
   --field-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
   --surface: #ffffff;
-  --surface-2: #f3f5f9;
-  --surface-3: #e8ecf4;
-  --surface-hover: #e1e6f0;
+  --surface-2: #f1f5fc;
+  --surface-3: #e2ebf8;
+  --surface-hover: #d7e4f6;
   --modal-bg: #ffffff;
-  --border: rgba(15, 23, 42, 0.085);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border: rgba(30, 64, 175, 0.11);
+  --border-strong: rgba(29, 78, 216, 0.22);
   --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.98);
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.055), 0 3px 10px rgba(15, 23, 42, 0.04);
-  --shadow-md: 0 8px 22px rgba(15, 23, 42, 0.08), 0 2px 5px rgba(15, 23, 42, 0.045);
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(37, 99, 235, 0.05);
+  --shadow-md: 0 10px 26px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(37, 99, 235, 0.05);
   --shadow-lg: 0 28px 70px rgba(15, 23, 42, 0.2), 0 6px 18px rgba(15, 23, 42, 0.1);
 
-  --text: #0f172a;
-  --text-2: #475569;
-  --text-3: #6b7280;
+  --text: #0b1426;
+  --text-2: #475a77;
+  --text-3: #6b7f9e;
 
-  --me: #4f46e5;
-  --me-bright: #4338ca;
-  --me-bg: rgba(79, 70, 229, 0.09);
-  --me-border: rgba(79, 70, 229, 0.25);
-  --me-lane: rgba(79, 70, 229, 0.045);
+  --me: #2563eb;
+  --me-bright: #1d4ed8;
+  --me-bg: rgba(37, 99, 235, 0.11);
+  --me-border: rgba(37, 99, 235, 0.3);
+  --me-lane: rgba(37, 99, 235, 0.05);
+  --hero-gradient: linear-gradient(135deg, #2563eb 0%, #4f46e5 52%, #06b6d4 100%);
 
-  --her: #db2777;
-  --her-bright: #be185d;
-  --her-bg: rgba(219, 39, 119, 0.08);
-  --her-border: rgba(219, 39, 119, 0.24);
+  --her: #ff4d8d;
+  --her-bright: #db2777;
+  --her-bg: rgba(255, 77, 141, 0.11);
+  --her-border: rgba(255, 77, 141, 0.3);
 
   --mint: #059669;
   --mint-bright: #047857;
-  --mint-bg: rgba(5, 150, 105, 0.09);
-  --mint-border: rgba(5, 150, 105, 0.25);
+  --mint-bg: rgba(5, 150, 105, 0.1);
+  --mint-border: rgba(5, 150, 105, 0.28);
 
   --amber: #d97706;
   --amber-bright: #b45309;
-  --amber-bg: rgba(217, 119, 6, 0.09);
-  --amber-border: rgba(217, 119, 6, 0.25);
+  --amber-bg: rgba(217, 119, 6, 0.1);
+  --amber-border: rgba(217, 119, 6, 0.28);
 
   --rose: #e11d48;
   --rose-bright: #be123c;
-  --rose-bg: rgba(225, 29, 72, 0.08);
-  --rose-border: rgba(225, 29, 72, 0.24);
+  --rose-bg: rgba(225, 29, 72, 0.09);
+  --rose-border: rgba(225, 29, 72, 0.26);
 
   --sky: #0284c7;
-  --sky-bg: rgba(2, 132, 199, 0.085);
-  --sky-border: rgba(2, 132, 199, 0.24);
+  --sky-bg: rgba(2, 132, 199, 0.09);
+  --sky-border: rgba(2, 132, 199, 0.26);
 
   --violet: #7c3aed;
-  --violet-bg: rgba(124, 58, 237, 0.085);
-  --violet-border: rgba(124, 58, 237, 0.24);
+  --violet-bg: rgba(124, 58, 237, 0.09);
+  --violet-border: rgba(124, 58, 237, 0.26);
+}
+
+/* Bharti ("Baby Pink Cloud") — Soft Blush Cream × Energetic Baby Rose × Peach (Light) */
+[data-theme="light"][data-member="her"] {
+  --bg: #fff3f7;
+  --bg-accent-1: rgba(255, 71, 133, 0.14);
+  --bg-accent-2: rgba(255, 158, 125, 0.12);
+  --bg-accent-3: rgba(244, 114, 182, 0.07);
+
+  --field-bg: #fff8fa;
+  --surface: #ffffff;
+  --surface-2: #ffeef4;
+  --surface-3: #ffdde9;
+  --surface-hover: #ffcce0;
+  --modal-bg: #ffffff;
+  --border: rgba(219, 39, 119, 0.13);
+  --border-strong: rgba(225, 29, 116, 0.26);
+  --shadow-sm: 0 2px 6px rgba(157, 23, 77, 0.07), 0 4px 12px rgba(255, 77, 141, 0.06);
+  --shadow-md: 0 10px 26px rgba(157, 23, 77, 0.1), 0 2px 6px rgba(255, 77, 141, 0.06);
+
+  --text: #2c1121;
+  --text-2: #74455e;
+  --text-3: #9f6e89;
+
+  --me: #ff4d8d;
+  --me-bright: #db2777;
+  --me-bg: rgba(255, 77, 141, 0.12);
+  --me-border: rgba(255, 77, 141, 0.34);
+  --me-lane: rgba(255, 77, 141, 0.06);
+  --hero-gradient: linear-gradient(135deg, #ff4785 0%, #ff729f 52%, #ff9e7d 100%);
 }
 
 /* ---- RESET & BASE ---- */
@@ -434,20 +494,20 @@ a {
   justify-content: center;
   gap: 6px;
   padding: 7.5px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 10px;
-  background: linear-gradient(180deg, #6d70f5 0%, #5b5ee8 100%);
+  background: var(--hero-gradient);
   color: #fff;
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 8px rgba(99, 102, 241, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 14px var(--me-bg);
   transition: filter 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
 }
 
 .btn-primary:hover {
   filter: brightness(1.07);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 4px 14px rgba(99, 102, 241, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 6px 18px var(--me-border);
 }
 
 .btn-primary:active {
@@ -3457,12 +3517,12 @@ a {
   height: 52px;
   padding: 0;
   border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: linear-gradient(155deg, #6d70f5 0%, #5b5ee8 65%, #7c3aed 100%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: var(--hero-gradient);
   color: #fff;
   align-items: center;
   justify-content: center;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 10px 26px rgba(99, 102, 241, 0.46), 0 3px 8px rgba(0, 0, 0, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 10px 26px var(--me-border), 0 3px 8px rgba(0, 0, 0, 0.32);
   transition: transform 0.14s var(--ease-spring), filter 0.14s ease;
 }
 
