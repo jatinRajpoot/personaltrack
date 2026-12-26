@@ -115,11 +115,13 @@ class TodayWidgetProvider : AppWidgetProvider() {
                 val appCtx = context.applicationContext
                 val manager = AppWidgetManager.getInstance(appCtx) ?: return
                 val ids = manager.getAppWidgetIds(ComponentName(appCtx, TodayWidgetProvider::class.java))
-                if (ids.isEmpty()) return
-                updateWidgets(appCtx, manager, ids, statusOverride = null)
+                if (ids.isNotEmpty()) {
+                    updateWidgets(appCtx, manager, ids, statusOverride = null)
+                }
             } catch (_: Exception) {
                 // Never crash caller if launcher widget manager is unavailable
             }
+            DailyTasksWidgetProvider.refreshAll(context)
         }
 
         private fun updateWidgets(

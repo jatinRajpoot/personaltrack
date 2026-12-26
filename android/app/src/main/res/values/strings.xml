@@ -8,4 +8,8 @@
     <string name="widget_open_label">Open</string>
     <string name="widget_habits_heading">HABITS</string>
     <string name="widget_tasks_heading">DUE TASKS</string>
+    <string name="widget_daily_tasks_label">PersonalTrack Daily Tasks</string>
+    <string name="widget_daily_tasks_desc">Your daily tasks only with 1-tap check-off from home screen</string>
+    <string name="widget_daily_tasks_title">Daily Tasks</string>
+    <string name="widget_daily_tasks_subtitle_default">Today\'s tasks</string>
 </resources>

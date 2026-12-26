@@ -1,0 +1,353 @@
+package com.personaltrack.app.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.widget.RemoteViews
+import com.personaltrack.app.MainActivity
+import com.personaltrack.app.PersonalTrackApp
+import com.personaltrack.app.R
+import com.personaltrack.app.data.DateUtil
+import com.personaltrack.app.data.WorkItem
+import com.personaltrack.app.notifications.NotificationHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Dedicated home-screen widget displaying ONLY the signed-in user's daily/active tasks
+ * with 1-tap completion directly from the launcher (and auto-respawn for recurring daily tasks).
+ */
+class DailyTasksWidgetProvider : AppWidgetProvider() {
+
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        updateWidgets(context.applicationContext, appWidgetManager, appWidgetIds, statusOverride = null)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        val appCtx = context.applicationContext
+        when (intent.action) {
+            ACTION_COMPLETE_TASK -> {
+                if (!isValidToken(appCtx, intent.getStringExtra(EXTRA_TOKEN))) return
+                val taskId = intent.getStringExtra(EXTRA_TASK_ID)?.trim().orEmpty()
+                if (taskId.isEmpty()) return
+                val app = appCtx as? PersonalTrackApp ?: return
+                if (!app.repo.isAuthenticated()) return
+
+                val state = app.repo.currentStateSnapshot()
+                val today = DateUtil.todayKey(state.settings.timezone)
+                app.repo.mutate { st ->
+                    val idx = st.workItems.indexOfFirst { it.id == taskId }
+                    if (idx < 0) return@mutate
+                    val cur = st.workItems[idx]
+                    if (cur.status == "done") return@mutate
+                    val now = DateUtil.nowIso()
+                    val doneItem = cur.copy(status = "done", completedAt = now, updatedAt = now)
+                    st.workItems[idx] = doneItem
+                    if (cur.recurrence != "none") {
+                        val next = DateUtil.createNextRecurringWorkItem(doneItem, today)
+                        if (next != null) st.workItems.add(0, next)
+                    }
+                }
+                refreshAll(appCtx)
+                TodayWidgetProvider.refreshAll(appCtx)
+            }
+
+            ACTION_REFRESH -> {
+                if (!isValidToken(appCtx, intent.getStringExtra(EXTRA_TOKEN))) return
+                val app = appCtx as? PersonalTrackApp ?: return
+                val manager = AppWidgetManager.getInstance(appCtx) ?: return
+                val ids = manager.getAppWidgetIds(ComponentName(appCtx, DailyTasksWidgetProvider::class.java))
+                if (ids.isEmpty()) return
+
+                if (!app.repo.isAuthenticated()) {
+                    updateWidgets(appCtx, manager, ids, statusOverride = "Sign in to sync")
+                    return
+                }
+
+                updateWidgets(appCtx, manager, ids, statusOverride = "Syncing…")
+                val pending = goAsync()
+                val finished = AtomicBoolean(false)
+                val mainHandler = Handler(Looper.getMainLooper())
+                fun finishOnce() {
+                    if (finished.compareAndSet(false, true)) {
+                        try {
+                            pending?.finish()
+                        } catch (_: IllegalStateException) {
+                        }
+                    }
+                }
+                val timeoutRunnable = Runnable {
+                    if (finished.compareAndSet(false, true)) {
+                        val curIds = manager.getAppWidgetIds(ComponentName(appCtx, DailyTasksWidgetProvider::class.java))
+                        if (curIds.isNotEmpty()) {
+                            updateWidgets(appCtx, manager, curIds, statusOverride = "Offline cache")
+                        }
+                        try {
+                            pending?.finish()
+                        } catch (_: IllegalStateException) {
+                        }
+                    }
+                }
+                mainHandler.postDelayed(timeoutRunnable, REFRESH_TIMEOUT_MS)
+
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val ok = app.repo.pollVersionAndSync(forceFullPull = false, notifyNewActivity = false)
+                        val freshIds = manager.getAppWidgetIds(ComponentName(appCtx, DailyTasksWidgetProvider::class.java))
+                        if (freshIds.isNotEmpty()) {
+                            val status = when {
+                                ok -> "Synced"
+                                !app.repo.isAuthenticated() || app.repo.authExpiredFlow.value -> "Sign in to sync"
+                                else -> "Offline cache"
+                            }
+                            updateWidgets(appCtx, manager, freshIds, statusOverride = status)
+                        }
+                    } catch (_: Exception) {
+                        val freshIds = manager.getAppWidgetIds(ComponentName(appCtx, DailyTasksWidgetProvider::class.java))
+                        if (freshIds.isNotEmpty()) {
+                            updateWidgets(appCtx, manager, freshIds, statusOverride = "Offline cache")
+                        }
+                    } finally {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        finishOnce()
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_REFRESH = "com.personaltrack.app.widget.ACTION_DAILY_TASKS_REFRESH"
+        const val ACTION_COMPLETE_TASK = "com.personaltrack.app.widget.ACTION_DAILY_TASKS_COMPLETE"
+        private const val EXTRA_TOKEN = "widget_token"
+        private const val EXTRA_TASK_ID = "task_id"
+        private const val PREFS_NAME = "personaltrack_prefs"
+        private const val PREF_TOKEN = "daily_tasks_widget_token"
+        private const val REFRESH_TIMEOUT_MS = 8_000L
+
+        private const val COLOR_ROSE = 0xFFFF4D6D.toInt()
+        private const val COLOR_AMBER = 0xFFFFB020.toInt()
+        private const val COLOR_MINT = 0xFF10E59B.toInt()
+        private const val COLOR_COBALT = 0xFF60A5FA.toInt()
+        private const val COLOR_BABY_ROSE = 0xFFFF8EB7.toInt()
+        private const val COLOR_MUTED = 0xFF9EB0CC.toInt()
+
+        private val ROW_IDS = intArrayOf(R.id.dt_row_0, R.id.dt_row_1, R.id.dt_row_2, R.id.dt_row_3, R.id.dt_row_4)
+        private val CHECK_IDS = intArrayOf(R.id.dt_check_0, R.id.dt_check_1, R.id.dt_check_2, R.id.dt_check_3, R.id.dt_check_4)
+        private val TEXT_IDS = intArrayOf(R.id.dt_text_0, R.id.dt_text_1, R.id.dt_text_2, R.id.dt_text_3, R.id.dt_text_4)
+        private val TAG_IDS = intArrayOf(R.id.dt_tag_0, R.id.dt_tag_1, R.id.dt_tag_2, R.id.dt_tag_3, R.id.dt_tag_4)
+
+        fun refreshAll(context: Context) {
+            try {
+                val appCtx = context.applicationContext
+                val manager = AppWidgetManager.getInstance(appCtx) ?: return
+                val ids = manager.getAppWidgetIds(ComponentName(appCtx, DailyTasksWidgetProvider::class.java))
+                if (ids.isEmpty()) return
+                updateWidgets(appCtx, manager, ids, statusOverride = null)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun updateWidgets(
+            context: Context,
+            manager: AppWidgetManager,
+            appWidgetIds: IntArray,
+            statusOverride: String?
+        ) {
+            val views = buildRemoteViews(context, statusOverride)
+            for (id in appWidgetIds) {
+                manager.updateAppWidget(id, views)
+            }
+        }
+
+        private fun buildRemoteViews(context: Context, statusOverride: String?): RemoteViews {
+            val views = RemoteViews(context.packageName, R.layout.widget_daily_tasks)
+            val app = context.applicationContext as? PersonalTrackApp
+            val repo = app?.repo
+
+            views.setOnClickPendingIntent(R.id.dt_header_launch, launchWorkIntent(context, 9201))
+            views.setOnClickPendingIntent(R.id.dt_open_btn, launchWorkIntent(context, 9202))
+            views.setOnClickPendingIntent(R.id.dt_more, launchWorkIntent(context, 9203))
+            views.setOnClickPendingIntent(R.id.dt_empty, launchWorkIntent(context, 9204))
+            views.setOnClickPendingIntent(R.id.dt_refresh_btn, refreshIntent(context))
+
+            if (repo == null || !repo.isAuthenticated()) {
+                views.setTextViewText(R.id.dt_title, "Daily Tasks")
+                views.setTextViewText(R.id.dt_subtitle, statusOverride ?: "Tap + to sign in")
+                views.setViewVisibility(R.id.dt_list, View.GONE)
+                views.setViewVisibility(R.id.dt_more, View.GONE)
+                views.setViewVisibility(R.id.dt_empty, View.VISIBLE)
+                views.setTextViewText(R.id.dt_empty, "Sign in to view your daily tasks")
+                return views
+            }
+
+            val state = repo.currentStateSnapshot()
+            val uid = repo.signedInUserId()
+            val isHer = uid == "her"
+            val accentColor = if (isHer) COLOR_BABY_ROSE else COLOR_COBALT
+            val today = DateUtil.todayKey(state.settings.timezone)
+            val dateLabel = DateUtil.formatShortDate(today)
+            val memberName = state.memberName(uid).ifBlank { "My" }
+
+            val tasks = selectDailyTasks(state.workItems, uid, today)
+            views.setTextViewText(R.id.dt_title, "$memberName · Daily Tasks")
+            val countPart = when (tasks.size) {
+                0 -> "All clear"
+                1 -> "1 task left"
+                else -> "${tasks.size} tasks left"
+            }
+            val syncSuffix = if (!statusOverride.isNullOrBlank()) " · $statusOverride" else ""
+            views.setTextViewText(R.id.dt_subtitle, "$dateLabel · $countPart$syncSuffix")
+
+            if (tasks.isEmpty()) {
+                views.setViewVisibility(R.id.dt_list, View.GONE)
+                views.setViewVisibility(R.id.dt_more, View.GONE)
+                views.setViewVisibility(R.id.dt_empty, View.VISIBLE)
+                views.setTextViewText(R.id.dt_empty, "All daily tasks done! Tap + to add one")
+                return views
+            }
+
+            views.setViewVisibility(R.id.dt_empty, View.GONE)
+            views.setViewVisibility(R.id.dt_list, View.VISIBLE)
+
+            for (i in ROW_IDS.indices) {
+                if (i < tasks.size) {
+                    val item = tasks[i]
+                    views.setViewVisibility(ROW_IDS[i], View.VISIBLE)
+                    views.setTextViewText(TEXT_IDS[i], item.title)
+
+                    val (tagLabel, tagColor) = tagForTask(item, today, accentColor)
+                    views.setTextViewText(TAG_IDS[i], tagLabel)
+                    views.setTextColor(TAG_IDS[i], tagColor)
+
+                    views.setOnClickPendingIntent(CHECK_IDS[i], completeTaskIntent(context, item.id, 9300 + i))
+                    views.setOnClickPendingIntent(TEXT_IDS[i], launchWorkIntent(context, 9320 + i))
+                } else {
+                    views.setViewVisibility(ROW_IDS[i], View.GONE)
+                }
+            }
+
+            val overflow = tasks.size - ROW_IDS.size
+            if (overflow > 0) {
+                views.setViewVisibility(R.id.dt_more, View.VISIBLE)
+                views.setTextViewText(R.id.dt_more, "+$overflow more in Work →")
+                views.setTextColor(R.id.dt_more, accentColor)
+            } else {
+                views.setViewVisibility(R.id.dt_more, View.GONE)
+            }
+
+            return views
+        }
+
+        private fun selectDailyTasks(items: List<WorkItem>, uid: String, today: String): List<WorkItem> {
+            val activeMine = items.filter { it.status != "done" && it.assignedTo == uid }
+            // Prioritize today/overdue/daily tasks; if none explicitly dated today, show active tasks so widget is always useful
+            val dailyFocused = activeMine.filter {
+                it.dueDate.isEmpty() || it.dueDate <= today || it.recurrence == "daily"
+            }
+            val pool = if (dailyFocused.isNotEmpty()) dailyFocused else activeMine
+            val prioOrd = mapOf("high" to 0, "medium" to 1, "low" to 2)
+            return pool.sortedWith(
+                compareBy<WorkItem>(
+                    {
+                        when {
+                            it.dueDate.isNotEmpty() && it.dueDate < today -> 0 // Overdue first
+                            it.dueDate == today -> 1                           // Due today
+                            it.recurrence == "daily" -> 2                      // Daily recurring
+                            it.status == "in_progress" -> 3                    // In progress
+                            else -> 4
+                        }
+                    },
+                    { prioOrd[it.priority] ?: 1 },
+                    { it.dueDate.ifEmpty { "9999-12-31" } }
+                ).thenByDescending { it.createdAt }
+            )
+        }
+
+        private fun tagForTask(item: WorkItem, today: String, accentColor: Int): Pair<String, Int> {
+            return when {
+                item.dueDate.isNotEmpty() && item.dueDate < today -> "Overdue" to COLOR_ROSE
+                item.dueDate == today && item.recurrence == "daily" -> "Daily" to accentColor
+                item.dueDate == today -> "Today" to COLOR_AMBER
+                item.recurrence == "daily" -> "Daily" to accentColor
+                item.status == "in_progress" -> "Doing" to COLOR_MINT
+                item.priority == "high" -> "High" to COLOR_ROSE
+                item.dueDate.isNotEmpty() -> DateUtil.formatShortDate(item.dueDate) to COLOR_MUTED
+                else -> "" to COLOR_MUTED
+            }
+        }
+
+        private fun launchWorkIntent(context: Context, reqCode: Int): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(NotificationHelper.EXTRA_TAB, "work")
+            }
+            return PendingIntent.getActivity(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        @Synchronized
+        private fun getOrCreateToken(context: Context): String {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(PREF_TOKEN, null)
+            if (!existing.isNullOrBlank()) return existing
+            val bytes = ByteArray(24)
+            SecureRandom().nextBytes(bytes)
+            val token = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit().putString(PREF_TOKEN, token).apply()
+            return token
+        }
+
+        private fun isValidToken(context: Context, supplied: String?): Boolean {
+            if (supplied.isNullOrBlank()) return false
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val expected = prefs.getString(PREF_TOKEN, null) ?: return false
+            return MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8),
+                supplied.toByteArray(Charsets.UTF_8)
+            )
+        }
+
+        private fun refreshIntent(context: Context): PendingIntent {
+            val intent = Intent(context, DailyTasksWidgetProvider::class.java).apply {
+                action = ACTION_REFRESH
+                putExtra(EXTRA_TOKEN, getOrCreateToken(context))
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                9210,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun completeTaskIntent(context: Context, taskId: String, reqCode: Int): PendingIntent {
+            val intent = Intent(context, DailyTasksWidgetProvider::class.java).apply {
+                action = ACTION_COMPLETE_TASK
+                putExtra(EXTRA_TOKEN, getOrCreateToken(context))
+                putExtra(EXTRA_TASK_ID, taskId)
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+    }
+}

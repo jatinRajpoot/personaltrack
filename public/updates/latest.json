@@ -1,9 +1,9 @@
 {
-    "sha256":  "9ef24c0eed6f0946d254396e355801aef39f4e39d51f80b739fa88d1b78ad1fb",
-    "versionName":  "2.0.0",
-    "publishedAt":  "2026-12-26T05:43:13.3685299Z",
+    "sha256":  "a73a58469fae175a2f2cf3ec88fa0f8f5b96290d9a96fe2cbc5bdf1e16cd52e5",
+    "versionName":  "2.1.0",
+    "publishedAt":  "2026-12-26T05:52:37.0427236Z",
     "downloadUrl":  "/updates/PersonalTrack-latest.apk",
-    "versionCode":  2,
+    "versionCode":  3,
     "mandatory":  false,
-    "releaseNotes":  "Dual Baby Bloom \u0026 Electric Kinetic themes, in-app OTA updater, 1-tap Share APK, and Partner Cheer."
+    "releaseNotes":  "New PersonalTrack Daily Tasks home-screen widget with 1-tap check-off, plus Baby Bloom \u0026 Electric Kinetic themes and OTA updates."
 }
