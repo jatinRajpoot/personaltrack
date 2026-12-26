@@ -30,12 +30,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.personaltrack.app.data.AppState
+import com.personaltrack.app.data.AppUpdateInfo
 import com.personaltrack.app.data.AuthAccount
 import com.personaltrack.app.data.DateUtil
 import com.personaltrack.app.data.Habit
 import com.personaltrack.app.data.Project
 import com.personaltrack.app.data.SyncRepository
 import com.personaltrack.app.data.SyncStatus
+import com.personaltrack.app.data.UpdateManager
 import com.personaltrack.app.data.WishlistItem
 import com.personaltrack.app.data.WorkItem
 import com.personaltrack.app.notifications.NotificationHelper
@@ -88,6 +90,9 @@ class MainActivity : ComponentActivity() {
     private var undoJob: Job? = null
     private var undoMessage: String? = null
     private var undoAction: (() -> Unit)? = null
+    private var availableUpdate: AppUpdateInfo? = null
+    private var updateDownloadingPct: Int = -1
+    private var lastUpdateCheckMs: Long = 0L
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -159,6 +164,7 @@ class MainActivity : ComponentActivity() {
         if (repo.isAuthenticated()) {
             startForegroundPoller()
             lifecycleScope.launch { repo.pollVersionAndSync(forceFullPull = false, notifyNewActivity = true) }
+            checkUpdateSilently()
         }
     }
 
@@ -625,6 +631,31 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(16), dp(6), dp(16), dp(114))
         }
 
+        // In-App OTA Update Push Banner (auto-appears whenever server hosts a newer APK!)
+        val upd = availableUpdate
+        if (upd != null && upd.isNewerThanCurrent()) {
+            val updBanner = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = gradientRoundBg(intArrayOf(p.heroStart, p.heroEnd), 18, 0x44FFFFFF)
+                elevation = dp(6).toFloat()
+                setPadding(dp(14), dp(12), dp(12), dp(12))
+            }
+            val uTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            uTextCol.addView(makeText("Update Ready · v${upd.versionName}", 13.5f, Color.WHITE, bold = true))
+            val note = upd.releaseNotes.ifBlank { "Tap to download and install the latest PersonalTrack" }
+            uTextCol.addView(makeText(note, 11.5f, 0xE6FFFFFF.toInt()).apply { maxLines = 2 })
+            updBanner.addView(uTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
+            val btnLabel = if (updateDownloadingPct in 0..100) "${updateDownloadingPct}%" else "Update"
+            val uBtn = makePill(btnLabel, p, Color.WHITE, p.heroStart, Color.TRANSPARENT, 12f, 13, 7, 99)
+            uBtn.isEnabled = updateDownloadingPct < 0
+            uBtn.setOnClickListener { startInAppUpdate(upd) }
+            updBanner.addView(uBtn)
+            bodyContent.addView(updBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            })
+        }
+
         when (activeTab) {
             "work" -> buildWorkContent(bodyContent, state, p)
             "wishlist" -> buildWishlistContent(bodyContent, state, p)
@@ -864,6 +895,43 @@ class MainActivity : ComponentActivity() {
         partnerCard.addView(makeText("$pDone / $pTotal", 20f, p.text, bold = true).apply { setPadding(0, dp(3), 0, 0) })
         miniRow.addView(partnerCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
         container.addView(miniRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(10)
+        })
+
+        // 1-Tap Cheer Partner Strip
+        val otherPartnerName = state.memberName(if (repo.signedInUserId() == "her") "me" else "her")
+        val cheerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rippleRoundBg(p.surface, p.ripple, 16, if (p.isHer) p.meBorder else p.herBorder)
+            setPadding(dp(14), dp(10), dp(12), dp(10))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                lifecycleScope.launch {
+                    val ok = repo.sendPartnerCheer()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (ok) "Sent cheer to $otherPartnerName!" else "Could not send cheer (offline?)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+        cheerRow.addView(
+            makeText("Cheer $otherPartnerName on today's goals", 12.5f, p.text2, bold = true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        cheerRow.addView(
+            makePill(
+                if (p.isHer) "Send ⚡" else "Send ✨",
+                p,
+                if (p.isHer) p.meBg else p.herBg,
+                if (p.isHer) p.meBright else p.herBright,
+                if (p.isHer) p.meBorder else p.herBorder,
+                11.5f, 11, 5, 99
+            )
+        )
+        container.addView(cheerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(12)
         })
 
@@ -1899,6 +1967,56 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun checkUpdateSilently(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastUpdateCheckMs < 10 * 60 * 1000L) return
+        lastUpdateCheckMs = now
+        lifecycleScope.launch {
+            val info = UpdateManager.checkForUpdate(repo.serverUrl())
+            if (info != null && info.isNewerThanCurrent()) {
+                val changed = availableUpdate?.versionCode != info.versionCode
+                availableUpdate = info
+                if (changed && repo.isAuthenticated()) renderMainShell()
+            } else if (force) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "You're on the latest PersonalTrack (v${BuildConfig.VERSION_NAME})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun startInAppUpdate(info: AppUpdateInfo) {
+        if (updateDownloadingPct >= 0) return
+        updateDownloadingPct = 0
+        renderMainShell()
+        lifecycleScope.launch {
+            try {
+                val apkFile = UpdateManager.downloadApk(this@MainActivity, info) { pct ->
+                    if (pct != updateDownloadingPct) {
+                        updateDownloadingPct = pct
+                        renderMainShell()
+                    }
+                }
+                updateDownloadingPct = -1
+                renderMainShell()
+                val launched = UpdateManager.launchApkInstaller(this@MainActivity, apkFile)
+                if (!launched) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Enable 'Allow from this source' for PersonalTrack, then tap Update again",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                updateDownloadingPct = -1
+                renderMainShell()
+                Toast.makeText(this@MainActivity, e.message ?: "Update download failed", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun openSettingsSheet() {
         val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         StudioSheets.showSettingsSheet(
@@ -1911,6 +2029,27 @@ class MainActivity : ComponentActivity() {
                 lifecycleScope.launch {
                     val ok = repo.triggerServerBackup()
                     Toast.makeText(this@MainActivity, if (ok) "Server backup saved" else "Backup failed (offline?)", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onCheckUpdate = { checkUpdateSilently(force = true) },
+            onPushUpdateAlert = {
+                lifecycleScope.launch {
+                    val ok = repo.notifyPartnerUpdate()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (ok) "Update alert pushed to partner!" else "Could not push alert (offline?)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onShareApk = {
+                lifecycleScope.launch {
+                    try {
+                        val intent = UpdateManager.shareInstalledApk(this@MainActivity)
+                        startActivity(intent)
+                    } catch (e: Exception) {
+                        Toast.makeText(this@MainActivity, e.message ?: "Could not share APK", Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
             onSignOut = {

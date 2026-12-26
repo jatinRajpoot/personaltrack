@@ -349,6 +349,26 @@ class SyncRepository(context: Context) {
         }
     }
 
+    suspend fun sendPartnerCheer(message: String = ""): Boolean = withContext(Dispatchers.IO) {
+        if (!isAuthenticated()) return@withContext false
+        return@withContext try {
+            api.sendCheer(serverUrl(), sessionToken(), message)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun notifyPartnerUpdate(): Boolean = withContext(Dispatchers.IO) {
+        if (!isAuthenticated()) return@withContext false
+        return@withContext try {
+            api.notifyPartnerUpdate(serverUrl(), sessionToken())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun handleNewActivityAlerts(state: AppState, notify: Boolean) {
         val uid = signedInUserId()
         val stored = prefs.getStringSet("seen_activity_ids", null)

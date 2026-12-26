@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.personaltrack.app.BuildConfig
 import com.personaltrack.app.data.AppState
 import com.personaltrack.app.data.DateUtil
 import com.personaltrack.app.data.Habit
@@ -634,6 +635,9 @@ object StudioSheets {
         state: AppState,
         onSaveSettings: (theme: String, currency: String, timezone: String, notif: NotificationSettings) -> Unit,
         onServerBackup: () -> Unit,
+        onCheckUpdate: () -> Unit = {},
+        onPushUpdateAlert: () -> Unit = {},
+        onShareApk: () -> Unit = {},
         onSignOut: () -> Unit
     ) {
         var theme = state.settings.theme
@@ -750,6 +754,35 @@ object StudioSheets {
             body.addView(ctx.makeText("Timezone", 12f, p.text2).apply { setPadding(ctx.dp(2), ctx.dp(10), 0, ctx.dp(4)) })
             val tzList = (listOf(timezone) + StoreSchema.TIMEZONES).distinct()
             body.addView(makeChipGroup(ctx, p, tzList.map { it to it }, timezone) { timezone = it })
+
+            body.addView(ctx.makeFieldLabel("APP UPDATES & SHARING", p))
+            body.addView(ctx.makeText("PersonalTrack v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", 12.5f, p.text2, bold = true).apply {
+                background = ctx.roundBg(p.surface2, 12, p.border)
+                setPadding(ctx.dp(12), ctx.dp(9), ctx.dp(12), ctx.dp(9))
+            })
+
+            val updRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val chkBtn = ctx.makeActionButton("Check Update", p, primary = true, heightDp = 42)
+            chkBtn.setOnClickListener {
+                dialog.dismiss()
+                onCheckUpdate()
+            }
+            val shareApkBtn = ctx.makeActionButton("Share APK", p, primary = false, heightDp = 42)
+            shareApkBtn.setOnClickListener {
+                dialog.dismiss()
+                onShareApk()
+            }
+            updRow.addView(chkBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ctx.dp(8) })
+            updRow.addView(shareApkBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            body.addView(updRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ctx.dp(8)
+            })
+
+            val pushUpdBtn = ctx.makeActionButton("Push Update Alert to Partner", p, primary = false, heightDp = 40)
+            pushUpdBtn.setOnClickListener { onPushUpdateAlert() }
+            body.addView(pushUpdBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ctx.dp(8)
+            })
 
             body.addView(ctx.makeFieldLabel("SERVER", p))
             body.addView(ctx.makeText(repo.serverUrl(), 12f, p.text3).apply {

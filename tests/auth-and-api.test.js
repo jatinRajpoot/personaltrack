@@ -648,4 +648,54 @@ describe('Server auth, update-account, malformed input & notification diffing', 
       await ctx.close();
     }
   });
+
+  it('serves /api/app-update publicly and supports authenticated /api/cheer and /api/app-update/notify', async () => {
+    const ctx = await startTempServer();
+    try {
+      // Public OTA update manifest works without auth
+      const pubRes = await fetch(`${ctx.baseUrl}/api/app-update`);
+      assert.equal(pubRes.status, 200);
+      const pubBody = await pubRes.json();
+      assert.equal(pubBody.ok, true);
+      assert.equal(typeof pubBody.versionCode, 'number');
+
+      // Cheer & update push require authentication
+      assert.equal((await fetch(`${ctx.baseUrl}/api/cheer`, { method: 'POST' })).status, 401);
+      assert.equal((await fetch(`${ctx.baseUrl}/api/app-update/notify`, { method: 'POST' })).status, 401);
+
+      const setupRes = await fetch(`${ctx.baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          me: { name: 'Jatin', username: 'jatin', password: 'jatin-password' },
+          her: { name: 'Bharti', username: 'bharti', password: 'bharti-password' },
+        }),
+      });
+      const meCookie = setupRes.headers.get('set-cookie').split(';')[0];
+
+      const cheerRes = await fetch(`${ctx.baseUrl}/api/cheer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: meCookie },
+        body: JSON.stringify({ message: 'You got this!' }),
+      });
+      assert.equal(cheerRes.status, 200);
+      const cheerJson = await cheerRes.json();
+      assert.equal(cheerJson.ok, true);
+      assert.equal(cheerJson.event.type, 'partner_cheer');
+      assert.equal(cheerJson.event.targetId, 'her');
+
+      const notifyRes = await fetch(`${ctx.baseUrl}/api/app-update/notify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: meCookie },
+        body: '{}',
+      });
+      assert.equal(notifyRes.status, 200);
+      const notifyJson = await notifyRes.json();
+      assert.equal(notifyJson.ok, true);
+      assert.equal(notifyJson.event.type, 'app_update');
+      assert.equal(notifyJson.event.targetId, 'her');
+    } finally {
+      await ctx.close();
+    }
+  });
 });

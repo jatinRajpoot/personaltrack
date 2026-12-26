@@ -225,6 +225,29 @@ class ApiClient {
         }
     }
 
+    fun sendCheer(baseUrl: String, token: String, message: String = "") {
+        val payload = JSONObject().apply {
+            if (message.isNotBlank()) put("message", message.trim())
+        }.toString()
+        val req = buildReq(baseUrl, "/api/cheer", token)
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 401) throw UnauthorizedException()
+            if (!res.isSuccessful) throw IOException("Cheer failed (${res.code})")
+        }
+    }
+
+    fun notifyPartnerUpdate(baseUrl: String, token: String) {
+        val req = buildReq(baseUrl, "/api/app-update/notify", token)
+            .post("{}".toRequestBody(jsonMedia))
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (res.code == 401) throw UnauthorizedException()
+            if (!res.isSuccessful) throw IOException("Update push failed (${res.code})")
+        }
+    }
+
     private fun parseAccounts(j: JSONObject): List<AuthAccount> {
         val arr = j.optJSONArray("accounts") ?: return emptyList()
         val list = ArrayList<AuthAccount>(arr.length())

@@ -48,6 +48,7 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.apk': 'application/vnd.android.package-archive',
 };
 
 const SECURITY_HEADERS = {
@@ -129,6 +130,42 @@ function resolveStaticFile(urlPath) {
     return candidate;
   }
   return null;
+}
+
+function readAppUpdateManifest() {
+  let manifest = {};
+  const manifestPath = path.join(PUBLIC_DIR, 'updates', 'latest.json');
+  try {
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (isPlainObject(parsed)) manifest = parsed;
+    }
+  } catch {
+    manifest = {};
+  }
+
+  const envCode = Number(process.env.APP_UPDATE_VERSION_CODE || 0);
+  const versionCode = Number.isFinite(envCode) && envCode > 0
+    ? Math.floor(envCode)
+    : (Number.isFinite(Number(manifest.versionCode)) ? Math.floor(Number(manifest.versionCode)) : 0);
+  const versionName = String(process.env.APP_UPDATE_VERSION_NAME || manifest.versionName || '').trim().slice(0, 32);
+  const downloadUrl = String(process.env.APP_UPDATE_URL || manifest.downloadUrl || '').trim().slice(0, 512);
+  const releaseNotes = String(process.env.APP_UPDATE_NOTES || manifest.releaseNotes || '').trim().slice(0, 1000);
+  const sha256 = String(process.env.APP_UPDATE_SHA256 || manifest.sha256 || '').trim().toLowerCase().slice(0, 64);
+  const mandatory = String(process.env.APP_UPDATE_MANDATORY || '').toLowerCase() === 'true' || Boolean(manifest.mandatory);
+  const publishedAt = String(manifest.publishedAt || '').trim();
+
+  return {
+    ok: true,
+    available: versionCode > 0 && Boolean(downloadUrl),
+    versionCode,
+    versionName,
+    downloadUrl,
+    releaseNotes,
+    sha256,
+    mandatory,
+    publishedAt,
+  };
 }
 
 function isTrustedProxy() {
@@ -644,6 +681,11 @@ function createServer(options = {}) {
         });
       }
 
+      // Public OTA Android update manifest (read-only)
+      if (urlPath === '/api/app-update' && method === 'GET') {
+        return sendJson(res, 200, readAppUpdateManifest());
+      }
+
       // ---- PROTECTED API ENDPOINTS ----
       let activeSession = null;
       if (urlPath.startsWith('/api/')) {
@@ -809,6 +851,99 @@ function createServer(options = {}) {
           merged: Boolean(outcome.merged),
           ...(outcome.merged || generatedEvents.length > 0 ? { state: saved } : {}),
           unreadCount: store.getUnreadActivityCount(saved, actorId),
+        });
+      }
+
+      if (urlPath === '/api/cheer' && method === 'POST') {
+        const raw = await readRequestBody(req);
+        let body = {};
+        if (raw && raw.trim()) {
+          try {
+            body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+          }
+          if (!isPlainObject(body)) {
+            return sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+          }
+        }
+        const actorId = activeSession.id;
+        const targetId = actorId === 'her' ? 'me' : 'her';
+        const customMsg = String(body.message || '').trim().slice(0, 160);
+        let createdEvent = null;
+
+        const outcome = await storage.updateJson(STATE_OBJECT, (existing) => {
+          const state = existing ? store.normalizeState(existing) : store.createStarterState();
+          const actorName = (state.members && state.members[actorId] && state.members[actorId].name) || (actorId === 'her' ? 'Bharti' : 'Jatin');
+          const text = customMsg || (actorId === 'her' ? `${actorName} cheered you on!` : `${actorName} sent you a cheer!`);
+          createdEvent = {
+            id: store.makeId('act'),
+            type: 'partner_cheer',
+            actorId,
+            targetId,
+            title: text,
+            tab: 'habits',
+            createdAt: new Date().toISOString(),
+            readBy: { [actorId]: true },
+          };
+          state.activity = [createdEvent, ...(state.activity || [])].slice(0, 40);
+          state.meta = {
+            ...(state.meta || {}),
+            version: store.SCHEMA_VERSION,
+            revision: (Number(state.meta && state.meta.revision) || 0) + 1,
+            updatedAt: new Date().toISOString(),
+          };
+          return { data: state, write: true };
+        });
+
+        if (createdEvent) {
+          sendNtfyAlerts(outcome.data, [createdEvent]);
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          revision: outcome.data.meta.revision,
+          event: createdEvent,
+        });
+      }
+
+      if (urlPath === '/api/app-update/notify' && method === 'POST') {
+        const manifest = readAppUpdateManifest();
+        const actorId = activeSession.id;
+        const targetId = actorId === 'her' ? 'me' : 'her';
+        const verLabel = manifest.versionName ? `v${manifest.versionName}` : 'a new version';
+        let createdEvent = null;
+
+        const outcome = await storage.updateJson(STATE_OBJECT, (existing) => {
+          const state = existing ? store.normalizeState(existing) : store.createStarterState();
+          const actorName = (state.members && state.members[actorId] && state.members[actorId].name) || (actorId === 'her' ? 'Bharti' : 'Jatin');
+          createdEvent = {
+            id: store.makeId('act'),
+            type: 'app_update',
+            actorId,
+            targetId,
+            title: `${actorName} pushed PersonalTrack ${verLabel} — tap to update`,
+            tab: 'habits',
+            createdAt: new Date().toISOString(),
+            readBy: { [actorId]: true },
+          };
+          state.activity = [createdEvent, ...(state.activity || [])].slice(0, 40);
+          state.meta = {
+            ...(state.meta || {}),
+            version: store.SCHEMA_VERSION,
+            revision: (Number(state.meta && state.meta.revision) || 0) + 1,
+            updatedAt: new Date().toISOString(),
+          };
+          return { data: state, write: true };
+        });
+
+        if (createdEvent) {
+          sendNtfyAlerts(outcome.data, [createdEvent]);
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          revision: outcome.data.meta.revision,
+          versionName: manifest.versionName,
+          event: createdEvent,
         });
       }
 
