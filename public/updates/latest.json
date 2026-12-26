@@ -1,9 +1,9 @@
 {
-    "sha256":  "a73a58469fae175a2f2cf3ec88fa0f8f5b96290d9a96fe2cbc5bdf1e16cd52e5",
-    "versionName":  "2.1.0",
-    "publishedAt":  "2026-12-26T05:52:37.0427236Z",
+    "sha256":  "bc32eb098ce494f619a7fe9b18f2aacdc61a36d0994987cbe6f9454e6812ffae",
+    "versionName":  "2.1.1",
+    "publishedAt":  "2026-12-26T06:21:04.9972734Z",
     "downloadUrl":  "/updates/PersonalTrack-latest.apk",
-    "versionCode":  3,
+    "versionCode":  4,
     "mandatory":  false,
-    "releaseNotes":  "New PersonalTrack Daily Tasks home-screen widget with 1-tap check-off, plus Baby Bloom \u0026 Electric Kinetic themes and OTA updates."
+    "releaseNotes":  "Daily Tasks widget now shows All / Jatin / Bharti with 1-tap toggle \u0026 check-off, plus Baby Bloom theme and Partner Cheer!"
 }

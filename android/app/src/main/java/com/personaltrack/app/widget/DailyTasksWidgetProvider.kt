@@ -37,6 +37,12 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
         val appCtx = context.applicationContext
         when (intent.action) {
+            ACTION_CYCLE_SCOPE -> {
+                if (!isValidToken(appCtx, intent.getStringExtra(EXTRA_TOKEN))) return
+                cycleScope(appCtx)
+                refreshAll(appCtx)
+            }
+
             ACTION_COMPLETE_TASK -> {
                 if (!isValidToken(appCtx, intent.getStringExtra(EXTRA_TOKEN))) return
                 val taskId = intent.getStringExtra(EXTRA_TASK_ID)?.trim().orEmpty()
@@ -130,10 +136,12 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_REFRESH = "com.personaltrack.app.widget.ACTION_DAILY_TASKS_REFRESH"
         const val ACTION_COMPLETE_TASK = "com.personaltrack.app.widget.ACTION_DAILY_TASKS_COMPLETE"
+        const val ACTION_CYCLE_SCOPE = "com.personaltrack.app.widget.ACTION_DAILY_TASKS_CYCLE_SCOPE"
         private const val EXTRA_TOKEN = "widget_token"
         private const val EXTRA_TASK_ID = "task_id"
         private const val PREFS_NAME = "personaltrack_prefs"
         private const val PREF_TOKEN = "daily_tasks_widget_token"
+        private const val PREF_SCOPE = "daily_tasks_widget_scope" // "all" | "me" | "her"
         private const val REFRESH_TIMEOUT_MS = 8_000L
 
         private const val COLOR_ROSE = 0xFFFF4D6D.toInt()
@@ -180,11 +188,13 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.dt_open_btn, launchWorkIntent(context, 9202))
             views.setOnClickPendingIntent(R.id.dt_more, launchWorkIntent(context, 9203))
             views.setOnClickPendingIntent(R.id.dt_empty, launchWorkIntent(context, 9204))
+            views.setOnClickPendingIntent(R.id.dt_scope_btn, cycleScopeIntent(context))
             views.setOnClickPendingIntent(R.id.dt_refresh_btn, refreshIntent(context))
 
             if (repo == null || !repo.isAuthenticated()) {
                 views.setTextViewText(R.id.dt_title, "Daily Tasks")
                 views.setTextViewText(R.id.dt_subtitle, statusOverride ?: "Tap + to sign in")
+                views.setTextViewText(R.id.dt_scope_btn, "All")
                 views.setViewVisibility(R.id.dt_list, View.GONE)
                 views.setViewVisibility(R.id.dt_more, View.GONE)
                 views.setViewVisibility(R.id.dt_empty, View.VISIBLE)
@@ -193,15 +203,31 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
             }
 
             val state = repo.currentStateSnapshot()
-            val uid = repo.signedInUserId()
-            val isHer = uid == "her"
-            val accentColor = if (isHer) COLOR_BABY_ROSE else COLOR_COBALT
+            val scope = getScope(context) // "all" | "me" | "her"
+            val meName = state.memberName("me").ifBlank { "Jatin" }
+            val herName = state.memberName("her").ifBlank { "Bharti" }
+            val accentColor = if (scope == "her") COLOR_BABY_ROSE else COLOR_COBALT
             val today = DateUtil.todayKey(state.settings.timezone)
             val dateLabel = DateUtil.formatShortDate(today)
-            val memberName = state.memberName(uid).ifBlank { "My" }
 
-            val tasks = selectDailyTasks(state.workItems, uid, today)
-            views.setTextViewText(R.id.dt_title, "$memberName · Daily Tasks")
+            val scopeLabel = when (scope) {
+                "me" -> meName
+                "her" -> herName
+                else -> "All"
+            }
+            views.setTextViewText(R.id.dt_scope_btn, scopeLabel)
+            views.setTextColor(
+                R.id.dt_scope_btn,
+                when (scope) {
+                    "her" -> COLOR_BABY_ROSE
+                    "me" -> COLOR_COBALT
+                    else -> 0xFFF4F8FF.toInt()
+                }
+            )
+
+            val tasks = selectDailyTasks(state.workItems, scope, today)
+            val headerTitle = if (scope == "all") "Daily Tasks" else "$scopeLabel · Tasks"
+            views.setTextViewText(R.id.dt_title, headerTitle)
             val countPart = when (tasks.size) {
                 0 -> "All clear"
                 1 -> "1 task left"
@@ -227,7 +253,16 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
                     views.setViewVisibility(ROW_IDS[i], View.VISIBLE)
                     views.setTextViewText(TEXT_IDS[i], item.title)
 
-                    val (tagLabel, tagColor) = tagForTask(item, today, accentColor)
+                    val ownerName = if (item.assignedTo == "her") herName else meName
+                    val ownerColor = if (item.assignedTo == "her") COLOR_BABY_ROSE else COLOR_COBALT
+                    val (rawTag, rawColor) = tagForTask(item, today, ownerColor)
+                    val (tagLabel, tagColor) = if (scope == "all") {
+                        val combined = if (rawTag.isNotEmpty()) "$ownerName · $rawTag" else ownerName
+                        val color = if (rawColor == COLOR_ROSE || rawColor == COLOR_AMBER) rawColor else ownerColor
+                        combined to color
+                    } else {
+                        rawTag to rawColor
+                    }
                     views.setTextViewText(TAG_IDS[i], tagLabel)
                     views.setTextColor(TAG_IDS[i], tagColor)
 
@@ -250,13 +285,31 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
             return views
         }
 
-        private fun selectDailyTasks(items: List<WorkItem>, uid: String, today: String): List<WorkItem> {
-            val activeMine = items.filter { it.status != "done" && it.assignedTo == uid }
+        private fun getScope(context: Context): String {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = prefs.getString(PREF_SCOPE, "all") ?: "all"
+            return if (saved in listOf("all", "me", "her")) saved else "all"
+        }
+
+        private fun cycleScope(context: Context) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val next = when (getScope(context)) {
+                "all" -> "me"
+                "me" -> "her"
+                else -> "all"
+            }
+            prefs.edit().putString(PREF_SCOPE, next).apply()
+        }
+
+        private fun selectDailyTasks(items: List<WorkItem>, scope: String, today: String): List<WorkItem> {
+            val activeScoped = items.filter {
+                it.status != "done" && (scope == "all" || it.assignedTo == scope)
+            }
             // Prioritize today/overdue/daily tasks; if none explicitly dated today, show active tasks so widget is always useful
-            val dailyFocused = activeMine.filter {
+            val dailyFocused = activeScoped.filter {
                 it.dueDate.isEmpty() || it.dueDate <= today || it.recurrence == "daily"
             }
-            val pool = if (dailyFocused.isNotEmpty()) dailyFocused else activeMine
+            val pool = if (dailyFocused.isNotEmpty()) dailyFocused else activeScoped
             val prioOrd = mapOf("high" to 0, "medium" to 1, "low" to 2)
             return pool.sortedWith(
                 compareBy<WorkItem>(
@@ -320,6 +373,19 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
             return MessageDigest.isEqual(
                 expected.toByteArray(Charsets.UTF_8),
                 supplied.toByteArray(Charsets.UTF_8)
+            )
+        }
+
+        private fun cycleScopeIntent(context: Context): PendingIntent {
+            val intent = Intent(context, DailyTasksWidgetProvider::class.java).apply {
+                action = ACTION_CYCLE_SCOPE
+                putExtra(EXTRA_TOKEN, getOrCreateToken(context))
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                9209,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
         }
 
