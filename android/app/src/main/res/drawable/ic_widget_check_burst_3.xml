@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <!-- Soft outer glow -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14,3.4 A10.6,10.6 0 1,0 14,24.6 A10.6,10.6 0 1,0 14,3.4 Z"
+        android:strokeWidth="1.0"
+        android:strokeColor="#3310E59B" />
+    <!-- Calm emerald check circle -->
+    <path
+        android:fillColor="#E010E59B"
+        android:pathData="M14,4.8 A9.2,9.2 0 1,0 14,23.2 A9.2,9.2 0 1,0 14,4.8 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M9.6,14.2 L12.6,17.2 L18.5,11.0"
+        android:strokeWidth="2.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

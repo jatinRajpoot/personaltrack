@@ -11,8 +11,8 @@ android {
         applicationId = "com.personaltrack.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "3.1.0"
+        versionCode = 8
+        versionName = "3.2.0"
 
         // Default live Cloud Run backend (editable in sign-in & settings)
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://personaltrack-aqzfumpwxq-el.a.run.app\"")

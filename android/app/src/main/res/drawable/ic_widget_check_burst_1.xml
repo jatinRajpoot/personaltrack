@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <!-- Expanding shockwave ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14,1.8 A12.2,12.2 0 1,0 14,26.2 A12.2,12.2 0 1,0 14,1.8 Z"
+        android:strokeWidth="1.1"
+        android:strokeColor="#7710E59B" />
+    <!-- Peak overshoot mint circle -->
+    <path
+        android:fillColor="#10E59B"
+        android:pathData="M14,3.7 A10.3,10.3 0 1,0 14,24.3 A10.3,10.3 0 1,0 14,3.7 Z" />
+    <!-- Bold full white checkmark -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M9.4,14.2 L12.6,17.4 L18.8,10.8"
+        android:strokeWidth="2.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Cardinal gold sparkle rays -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14,0.8 L14,2.8 M27.2,14 L25.2,14 M14,27.2 L14,25.2 M0.8,14 L2.8,14"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FBBF24"
+        android:strokeLineCap="round" />
+    <!-- Diagonal cyan & rose sparkle rays -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M4.6,4.6 L6.1,6.1 M23.4,23.4 L21.9,21.9"
+        android:strokeWidth="1.6"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M23.4,4.6 L21.9,6.1 M4.6,23.4 L6.1,21.9"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FF8EB7"
+        android:strokeLineCap="round" />
+</vector>

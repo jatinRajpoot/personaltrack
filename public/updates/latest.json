@@ -1,9 +1,9 @@
 {
-  "versionCode": 7,
-  "versionName": "3.1.0",
+  "versionCode": 8,
+  "versionName": "3.2.0",
   "downloadUrl": "/updates/PersonalTrack-latest.apk",
-  "sha256": "848bf4c5c022172f5b3b314391968f778e33d79ebd301c33251803f8d72816f5",
+  "sha256": "aca08295aff78e61112146fd852fb99a0976cde1d90c8d4d5f8b2727f6a2abe7",
   "mandatory": false,
-  "publishedAt": "2026-12-26T09:09:00.913Z",
-  "releaseNotes": "Per-device Default Workspace: set your own default workspace on each phone or browser (in Settings or by long-pressing a name in the top bar) even when sharing a single sign-in — including independent reminders, alerts, cheers, and Today widget."
+  "publishedAt": "2026-12-27T04:42:42.195Z",
+  "releaseNotes": "Daily Tasks widget completion celebration: multi-frame sparkle burst, emerald flash, progress sweep, strike-through transition, and ascending chime with haptic confirmation (plus all-clear chord when finishing the last task)."
 }

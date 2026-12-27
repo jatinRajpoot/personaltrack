@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <!-- Emerging outer halo -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14,2.6 A11.4,11.4 0 1,0 14,25.4 A11.4,11.4 0 1,0 14,2.6 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#5510E59B" />
+    <!-- Popping mint circle -->
+    <path
+        android:fillColor="#10E59B"
+        android:pathData="M14,4.2 A9.8,9.8 0 1,0 14,23.8 A9.8,9.8 0 1,0 14,4.2 Z" />
+    <!-- Checkmark first stroke drawing in -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M9.6,14.2 L12.7,17.3 L14.4,15.5"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- 4 inner emerging micro-sparks -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14,2.5 L14,1.2 M25.5,14 L26.8,14 M14,25.5 L14,26.8 M2.5,14 L1.2,14"
+        android:strokeWidth="1.5"
+        android:strokeColor="#FBBF24"
+        android:strokeLineCap="round" />
+</vector>

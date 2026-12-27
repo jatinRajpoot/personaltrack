@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <!-- Settled mint circle -->
+    <path
+        android:fillColor="#10E59B"
+        android:pathData="M14,4.6 A9.4,9.4 0 1,0 14,23.4 A9.4,9.4 0 1,0 14,4.6 Z" />
+    <!-- Full crisp white checkmark -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M9.6,14.2 L12.6,17.2 L18.5,11.0"
+        android:strokeWidth="2.3"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Outer twinkling confetti dots -->
+    <path
+        android:fillColor="#CCFBBF24"
+        android:pathData="M14,0.6 A1.0,1.0 0 1,0 14,2.6 A1.0,1.0 0 1,0 14,0.6 Z M14,25.4 A1.0,1.0 0 1,0 14,27.4 A1.0,1.0 0 1,0 14,25.4 Z" />
+    <path
+        android:fillColor="#CC38BDF8"
+        android:pathData="M1.6,13.0 A1.0,1.0 0 1,0 1.6,15.0 A1.0,1.0 0 1,0 1.6,13.0 Z M26.4,13.0 A1.0,1.0 0 1,0 26.4,15.0 A1.0,1.0 0 1,0 26.4,13.0 Z" />
+    <path
+        android:fillColor="#BBFF8EB7"
+        android:pathData="M4.3,3.3 A0.95,0.95 0 1,0 4.3,5.2 A0.95,0.95 0 1,0 4.3,3.3 Z M23.7,22.8 A0.95,0.95 0 1,0 23.7,24.7 A0.95,0.95 0 1,0 23.7,22.8 Z" />
+    <path
+        android:fillColor="#BB10E59B"
+        android:pathData="M23.7,3.3 A0.95,0.95 0 1,0 23.7,5.2 A0.95,0.95 0 1,0 23.7,3.3 Z M4.3,22.8 A0.95,0.95 0 1,0 4.3,24.7 A0.95,0.95 0 1,0 4.3,22.8 Z" />
+</vector>
