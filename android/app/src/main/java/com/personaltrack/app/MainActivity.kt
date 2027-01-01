@@ -44,6 +44,12 @@ import com.personaltrack.app.data.UpdateManager
 import com.personaltrack.app.data.WishlistItem
 import com.personaltrack.app.data.WorkItem
 import com.personaltrack.app.notifications.NotificationHelper
+import com.personaltrack.app.notifications.UrgentAlarmActivity
+import com.personaltrack.app.notifications.UrgentNoticeManager
+import com.personaltrack.app.notifications.UrgentTarget
+import com.personaltrack.app.widget.TodayWidgetProvider
+import com.personaltrack.app.widget.WidgetFeedback
+import com.personaltrack.app.ui.CalendarScreenBuilder
 import com.personaltrack.app.ui.ProgressRingView
 import com.personaltrack.app.ui.StudioIconView
 import com.personaltrack.app.ui.StudioPalette
@@ -76,6 +82,9 @@ class MainActivity : ComponentActivity() {
     private var activeMember: String = "me"
     private var selectedHabitDay: String = ""
     private var habitHistoryRange: Int = 7
+    private var selectedCalendarDay: String = ""
+    private var calendarWeekOffset: Int = 0
+    private var calendarMode: String = "day" // "day" | "week"
     private var workProject: String = "all"
     private var workStatus: String = "pending"
     private var workOwner: String = "all"
@@ -168,6 +177,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (repo.isAuthenticated()) {
             startForegroundPoller()
+            UrgentNoticeManager.syncOngoingNotice(this, currentState, repo.effectiveUserId())
+            TodayWidgetProvider.refreshAll(this)
             lifecycleScope.launch { repo.pollVersionAndSync(forceFullPull = false, notifyNewActivity = true) }
             checkUpdateSilently()
         }
@@ -188,7 +199,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntentTab(intent: Intent?) {
         val tab = intent?.getStringExtra(NotificationHelper.EXTRA_TAB) ?: return
-        if (tab in listOf("habits", "work", "wishlist")) {
+        if (tab in listOf("habits", "calendar", "work", "wishlist")) {
             activeTab = tab
         }
     }
@@ -202,6 +213,8 @@ class MainActivity : ComponentActivity() {
                 if (lastTodayKey.isNotEmpty() && lastTodayKey != nowDay) {
                     lastTodayKey = nowDay
                     selectedHabitDay = nowDay
+                    selectedCalendarDay = nowDay
+                    calendarWeekOffset = 0
                     renderMainShell()
                 }
                 repo.pollVersionAndSync(forceFullPull = false, notifyNewActivity = true)
@@ -475,8 +488,12 @@ class MainActivity : ComponentActivity() {
             if (selectedHabitDay.isEmpty() || selectedHabitDay > today) {
                 selectedHabitDay = today
             }
+            if (selectedCalendarDay.isEmpty()) {
+                selectedCalendarDay = today
+            }
         }
         if (selectedHabitDay.isEmpty()) selectedHabitDay = today
+        if (selectedCalendarDay.isEmpty()) selectedCalendarDay = today
 
         rootFrame.removeAllViews()
         rootFrame.clipChildren = false
@@ -670,6 +687,7 @@ class MainActivity : ComponentActivity() {
         }
 
         when (activeTab) {
+            "calendar" -> buildCalendarContent(bodyContent, state, p)
             "work" -> buildWorkContent(bodyContent, state, p)
             "wishlist" -> buildWishlistContent(bodyContent, state, p)
             else -> buildHabitsContent(bodyContent, state, p)
@@ -706,14 +724,19 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         val activeWork = state.activeWorkCount()
+        val overdueMine = state.overdueWorkCount(activeMember, today)
+        val dueTodayMine = state.workItems.count { it.status != "done" && it.assignedTo == activeMember && it.dueDate == today }
+        val calDueBadge = overdueMine + dueTodayMine
         val tabs = listOf(
             Triple("habits", "Habits", "check_box"),
+            Triple("calendar", "7-Day", "calendar"),
             Triple("work", "Work", "work"),
             Triple("wishlist", "Wishlist", "heart")
         )
         for ((key, label, iconKind) in tabs) {
             val sel = activeTab == key
             val tabBox = FrameLayout(this).apply {
+                contentDescription = label
                 background = if (sel) {
                     roundBg(p.dockLens, 99)
                 } else {
@@ -727,10 +750,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            val inner = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-            }
             val fgColor = when {
                 sel && p.isHer -> p.herBright
                 sel -> p.text
@@ -743,37 +762,30 @@ class MainActivity : ComponentActivity() {
             }
             iconWrap.addView(
                 StudioIconView(this, iconKind, fgColor),
-                FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+                FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
             )
-            if (key == "work" && activeWork > 0 && !sel) {
-                val badge = makeText(if (activeWork > 9) "9+" else activeWork.toString(), 8.5f, p.ctaFg, bold = true).apply {
-                    gravity = Gravity.CENTER
-                    background = circleBg(p.ctaBg, p.surface, 1)
-                }
-                iconWrap.addView(badge, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP or Gravity.END))
+            if (key == "calendar" && calDueBadge > 0 && !sel) {
+                val dotBg = if (overdueMine > 0) 0xFFFF453A.toInt() else p.amber
+                val dot = View(this).apply { background = circleBg(dotBg, p.surface, 1) }
+                iconWrap.addView(dot, FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP or Gravity.END))
+            } else if (key == "work" && activeWork > 0 && !sel) {
+                val dot = View(this).apply { background = circleBg(p.ctaBg, p.surface, 1) }
+                iconWrap.addView(dot, FrameLayout.LayoutParams(dp(7), dp(7), Gravity.TOP or Gravity.END))
             }
-            inner.addView(iconWrap, LinearLayout.LayoutParams(dp(38), dp(22)))
+            tabBox.addView(iconWrap, FrameLayout.LayoutParams(dp(30), dp(26), Gravity.CENTER))
 
-            val lblTv = makeText(label, 10f, fgColor, bold = true).apply {
-                isSingleLine = true
-                gravity = Gravity.CENTER
-            }
-            inner.addView(lblTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-            })
-            tabBox.addView(inner, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
-
-            dock.addView(tabBox, LinearLayout.LayoutParams(0, dp(50), 1f))
+            dock.addView(tabBox, LinearLayout.LayoutParams(0, dp(46), 1f))
         }
-        dockRow.addView(dock, LinearLayout.LayoutParams(0, dp(58), 1f))
+        dockRow.addView(dock, LinearLayout.LayoutParams(0, dp(54), 1f))
 
-        // Integrated Circular (+) Button beside the dock (never covers list cards!)
+        // Integrated Circular (+) Button beside the dock (Linear Mobile style)
         val fab = FrameLayout(this).apply {
             applySoftShadow(10f, p, strong = true)
             background = rippleCircleBg(p.ctaBg, if (p.isDark) 0x22000000 else 0x33FFFFFF, if (p.isDark) p.borderStrong else Color.TRANSPARENT)
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 when (activeTab) {
+                    "calendar" -> openAddOrEditWork(null, defaultDueDate = selectedCalendarDay.ifEmpty { today })
                     "work" -> openAddOrEditWork(null)
                     "wishlist" -> openAddOrEditWish(null)
                     else -> openAddOrEditHabit(null)
@@ -782,9 +794,9 @@ class MainActivity : ComponentActivity() {
         }
         fab.addView(
             StudioIconView(this, "plus", p.ctaFg),
-            FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
         )
-        dockRow.addView(fab, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
+        dockRow.addView(fab, LinearLayout.LayoutParams(dp(54), dp(54)).apply {
             marginStart = dp(10)
         })
 
@@ -1231,6 +1243,101 @@ class MainActivity : ComponentActivity() {
             )
         )
         container.addView(cheerRow)
+    }
+
+    // =========================================================================
+    // VIEW 1B: 7-DAY CALENDAR SYSTEM (Structured × Notion Calendar × Linear)
+    // =========================================================================
+    private fun buildCalendarContent(container: LinearLayout, state: AppState, p: StudioPalette) {
+        val uid = activeMember
+        CalendarScreenBuilder.build(
+            ctx = this,
+            container = container,
+            state = state,
+            p = p,
+            today = lastTodayKey,
+            uid = uid,
+            selectedDay = selectedCalendarDay.ifEmpty { lastTodayKey },
+            weekOffset = calendarWeekOffset,
+            mode = calendarMode,
+            onSelectDay = { dk ->
+                selectedCalendarDay = dk
+                renderMainShell()
+            },
+            onChangeWeekOffset = { off, day ->
+                calendarWeekOffset = off
+                selectedCalendarDay = day
+                renderMainShell()
+            },
+            onChangeMode = { m ->
+                calendarMode = m
+                renderMainShell()
+            },
+            onToggleWorkDone = { w -> toggleWorkDone(w) },
+            onEditWork = { w -> openAddOrEditWork(w) },
+            onAddWorkForDay = { dk -> openAddOrEditWork(null, defaultDueDate = dk) },
+            onQuickAddTask = { title, due ->
+                val now = DateUtil.nowIso()
+                repo.mutate { st ->
+                    st.workItems.add(
+                        0,
+                        WorkItem(
+                            id = DateUtil.makeId("wrk"),
+                            title = title,
+                            assignedTo = uid,
+                            assignedBy = uid,
+                            priority = "medium",
+                            dueDate = due,
+                            recurrence = "none",
+                            status = "pending",
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    )
+                }
+            },
+            onRescheduleWork = { w, newDate -> rescheduleTaskDueDate(w, newDate) },
+            onStartSprint = { w -> launchTwoMinSprintForTask(w) },
+            onToggleHabit = { h, dk -> repo.mutate { st -> st.toggleHabitDone(uid, h.id, dk) } }
+        )
+    }
+    private fun rescheduleTaskDueDate(item: WorkItem, newDate: String) {
+        val now = DateUtil.nowIso()
+        repo.mutate { st ->
+            val idx = st.workItems.indexOfFirst { it.id == item.id }
+            if (idx >= 0) {
+                st.workItems[idx] = st.workItems[idx].copy(dueDate = newDate, updatedAt = now)
+            }
+        }
+        Toast.makeText(this, "Moved \"${item.title}\" to ${DateUtil.formatShortDate(newDate)}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun launchTwoMinSprintForTask(item: WorkItem) {
+        val snap = UrgentNoticeManager.evaluateUrgency(currentState, activeMember)
+        val target = UrgentTarget(
+            kind = "task",
+            id = item.id,
+            title = item.title,
+            reason = if (item.dueDate.isNotEmpty() && item.dueDate < lastTodayKey) {
+                "Overdue since ${DateUtil.formatShortDate(item.dueDate)}"
+            } else {
+                "2-minute starter sprint — just begin"
+            },
+            badge = "2-MIN SPRINT"
+        )
+        startActivity(
+            UrgentAlarmActivity.buildIntent(
+                context = this,
+                uid = activeMember,
+                target = target,
+                totalUrgent = maxOf(1, snap.urgentCount),
+                nagLevel = 1,
+                midnightMs = snap.midnightMs,
+                secondarySummary = snap.secondarySummary,
+                startInSprint = true,
+                isTest = false
+            )
+        )
     }
 
     // =========================================================================
@@ -2085,14 +2192,14 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun openAddOrEditWork(item: WorkItem?) {
+    private fun openAddOrEditWork(item: WorkItem?, defaultDueDate: String = "") {
         val p = StudioTheme.palette(currentState.settings.theme, activeMember)
         val myId = activeMember
         val defaultProj = if (workProject != "all" && workProject != "standalone") workProject else null
         val today = lastTodayKey
 
         StudioSheets.showWorkSheet(
-            this, p, currentState, myId, defaultProj, item,
+            this, p, currentState, myId, defaultProj, item, defaultDueDate,
             onSave = { title, notes, projId, to, prio, status, due, recur ->
                 val now = DateUtil.nowIso()
                 repo.mutate { st ->

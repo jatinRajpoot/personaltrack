@@ -21,6 +21,7 @@ import com.personaltrack.app.R
 import com.personaltrack.app.data.DateUtil
 import com.personaltrack.app.data.WorkItem
 import com.personaltrack.app.notifications.NotificationHelper
+import com.personaltrack.app.notifications.UrgentNoticeManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -417,6 +418,7 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.dt_empty, launchWorkIntent(context, 9204))
             views.setOnClickPendingIntent(R.id.dt_scope_btn, cycleScopeIntent(context))
             views.setOnClickPendingIntent(R.id.dt_refresh_btn, refreshIntent(context))
+            views.setInt(R.id.dt_root, "setBackgroundResource", R.drawable.widget_bg)
             views.setInt(R.id.dt_brand_icon, "setBackgroundResource", R.drawable.widget_brand_bg)
             views.setTextColor(R.id.dt_subtitle, COLOR_MUTED)
 
@@ -486,14 +488,32 @@ class DailyTasksWidgetProvider : AppWidgetProvider() {
 
             val celebrating = activeAnimations.any { it.second <= 3 }
             val peakBrandGlow = activeAnimations.any { it.second <= 2 }
+            val overdueVisibleCount = remainingTasks.count { it.dueDate.isNotEmpty() && it.dueDate < today }
+            val urgencySnap = UrgentNoticeManager.evaluateUrgency(state, repo.effectiveUserId())
+            val isWidgetUrgent = UrgentNoticeManager.isEnabled(context) &&
+                !UrgentNoticeManager.isPaused(context) &&
+                (overdueVisibleCount > 0 || (remainingTasks.isNotEmpty() && urgencySnap.shouldTurnWidgetUrgent))
+
             if (peakBrandGlow) {
                 views.setInt(R.id.dt_brand_icon, "setBackgroundResource", R.drawable.widget_brand_done_bg)
+            } else if (isWidgetUrgent) {
+                views.setInt(R.id.dt_root, "setBackgroundResource", R.drawable.widget_bg_urgent)
+                views.setInt(R.id.dt_brand_icon, "setBackgroundResource", R.drawable.widget_brand_urgent_bg)
             }
+
             if (celebrating && statusOverride.isNullOrBlank()) {
                 val celebrateAll = remainingTasks.isEmpty() && activeAnimations.any { it.first.isAllDone }
                 val sub = if (celebrateAll) "✨ All daily tasks clear!" else "✓ Completed · $countPart"
                 views.setTextViewText(R.id.dt_subtitle, sub)
                 views.setTextColor(R.id.dt_subtitle, COLOR_MINT)
+            } else if (isWidgetUrgent && statusOverride.isNullOrBlank()) {
+                val urgentSub = if (overdueVisibleCount > 0) {
+                    "$overdueVisibleCount overdue · ${UrgentNoticeManager.formatCountdownShort(urgencySnap.midnightMs)}"
+                } else {
+                    "$countPart · ${UrgentNoticeManager.formatCountdownShort(urgencySnap.midnightMs)}"
+                }
+                views.setTextViewText(R.id.dt_subtitle, urgentSub)
+                views.setTextColor(R.id.dt_subtitle, COLOR_ROSE)
             } else {
                 val syncSuffix = if (!statusOverride.isNullOrBlank()) " · $statusOverride" else ""
                 views.setTextViewText(R.id.dt_subtitle, "$dateLabel · $countPart$syncSuffix")

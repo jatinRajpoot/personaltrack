@@ -5,6 +5,7 @@ import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.text.InputType
@@ -26,6 +27,8 @@ import com.personaltrack.app.data.SyncRepository
 import com.personaltrack.app.data.WishlistItem
 import com.personaltrack.app.data.WorkItem
 import com.personaltrack.app.notifications.NotificationHelper
+import com.personaltrack.app.notifications.ReminderScheduler
+import com.personaltrack.app.notifications.UrgentNoticeManager
 import java.util.Calendar
 import java.util.Locale
 
@@ -188,6 +191,7 @@ object StudioSheets {
         activeMemberId: String,
         defaultProjectId: String?,
         item: WorkItem?,
+        defaultDueDate: String = "",
         onSave: (
             title: String,
             notes: String,
@@ -204,7 +208,7 @@ object StudioSheets {
         var assignedTo = item?.assignedTo ?: activeMemberId
         var priority = item?.priority ?: "medium"
         var status = item?.status ?: "pending"
-        var dueDate = item?.dueDate ?: ""
+        var dueDate = item?.dueDate ?: defaultDueDate
         var recurrence = item?.recurrence ?: "none"
         var projectId: String? = if (isEdit) item?.projectId else defaultProjectId
 
@@ -744,6 +748,116 @@ object StudioSheets {
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ctx.dp(8) }
             )
+
+            body.addView(ctx.makeFieldLabel("URGENT NOTICE", p))
+            val urgentGroup = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ctx.roundBg(p.surface2, 16, p.border)
+            }
+            fun addGroupDivider() {
+                urgentGroup.addView(
+                    android.view.View(ctx).apply { setBackgroundColor(p.border) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dp(1)).apply {
+                        marginStart = ctx.dp(14)
+                    }
+                )
+            }
+            fun addHigRow(title: String, valueText: String, onClick: () -> Unit): TextView {
+                val valTv = ctx.makeText(valueText, 13f, p.text2)
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = ctx.rippleRoundBg(Color.TRANSPARENT, p.ripple, 12)
+                    setPadding(ctx.dp(14), ctx.dp(13), ctx.dp(14), ctx.dp(13))
+                    setOnClickListener { onClick() }
+                }
+                row.addView(ctx.makeText(title, 13.5f, p.text), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(valTv)
+                urgentGroup.addView(row)
+                return valTv
+            }
+
+            val swRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(ctx.dp(14), ctx.dp(12), ctx.dp(12), ctx.dp(12))
+                val txt = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+                txt.addView(ctx.makeText("Urgent Alarm Mode", 13.5f, p.text, bold = true))
+                txt.addView(ctx.makeText("Full-screen ring, 2m focus & 15m nag", 11.5f, p.text2))
+                addView(txt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val sw = Switch(ctx).apply {
+                    isChecked = UrgentNoticeManager.isEnabled(ctx)
+                    setOnCheckedChangeListener { _, enabled ->
+                        UrgentNoticeManager.setEnabled(ctx, enabled)
+                        ReminderScheduler.scheduleAll(ctx, state, repo.effectiveUserId())
+                    }
+                }
+                addView(sw)
+            }
+            urgentGroup.addView(swRow)
+
+            addGroupDivider()
+            addHigRow("Test Urgent Alarm", "Run ›") {
+                dialog.dismiss()
+                UrgentNoticeManager.triggerUrgentWave(
+                    context = ctx,
+                    state = state,
+                    uid = repo.effectiveUserId(),
+                    forceAlarmTakeover = true,
+                    isTest = true
+                )
+            }
+
+            addGroupDivider()
+            val pauseInitLabel = if (UrgentNoticeManager.isPaused(ctx)) {
+                "Resume (${UrgentNoticeManager.formatPauseRemaining(ctx)}) ›"
+            } else {
+                "2 hours ›"
+            }
+            var pauseValTv: TextView? = null
+            pauseValTv = addHigRow("Pause Alerts", pauseInitLabel) {
+                if (UrgentNoticeManager.isPaused(ctx)) {
+                    UrgentNoticeManager.resumeNow(ctx, state, repo.effectiveUserId())
+                    pauseValTv?.text = "2 hours ›"
+                    Toast.makeText(ctx, "Urgent alerts resumed", Toast.LENGTH_SHORT).show()
+                } else {
+                    UrgentNoticeManager.pauseForHours(ctx, 2)
+                    pauseValTv?.text = "Resume (2h) ›"
+                    Toast.makeText(ctx, "Urgent alerts paused for 2 hours", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !UrgentNoticeManager.canDrawOverlays(ctx)) {
+                addGroupDivider()
+                addHigRow("Pop Over Other Apps", "Allow ›") {
+                    try {
+                        ctx.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${ctx.packageName}")
+                            )
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= 34 && !UrgentNoticeManager.canUseFullScreenIntent(ctx)) {
+                addGroupDivider()
+                addHigRow("Lock-Screen Alarms", "Allow ›") {
+                    try {
+                        ctx.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                Uri.parse("package:${ctx.packageName}")
+                            )
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            body.addView(urgentGroup, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ctx.dp(10) })
 
             val notifToolsRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             val testBtn = ctx.makeActionButton("Send Test Alert", p, primary = false, heightDp = 40)

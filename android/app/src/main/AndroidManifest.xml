@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:name=".PersonalTrackApp"
@@ -30,6 +33,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".notifications.UrgentAlarmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showOnLockScreen="true"
+            android:turnScreenOn="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.PersonalTrack" />
+
         <receiver
             android:name=".notifications.ReminderReceiver"
             android:exported="false">
@@ -37,6 +50,10 @@
                 <action android:name="com.personaltrack.app.ACTION_HABIT_REMINDER" />
                 <action android:name="com.personaltrack.app.ACTION_DIGEST_REMINDER" />
                 <action android:name="com.personaltrack.app.ACTION_MARK_HABIT_DONE" />
+                <action android:name="com.personaltrack.app.ACTION_MARK_TASK_DONE" />
+                <action android:name="com.personaltrack.app.ACTION_URGENT_NAG" />
+                <action android:name="com.personaltrack.app.ACTION_SNOOZE_URGENT" />
+                <action android:name="com.personaltrack.app.ACTION_SILENCE_ALARM" />
             </intent-filter>
         </receiver>
 

@@ -14,6 +14,7 @@ import com.personaltrack.app.PersonalTrackApp
 import com.personaltrack.app.R
 import com.personaltrack.app.data.DateUtil
 import com.personaltrack.app.notifications.NotificationHelper
+import com.personaltrack.app.notifications.UrgentNoticeManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -147,6 +148,9 @@ class TodayWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_habits_tile, launchTabIntent(context, "habits", 9003))
             views.setOnClickPendingIntent(R.id.widget_tasks_tile, launchTabIntent(context, "work", 9004))
             views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshIntent(context))
+            views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg)
+            views.setInt(R.id.widget_brand_icon, "setBackgroundResource", R.drawable.widget_brand_bg)
+            views.setTextColor(R.id.widget_subtitle, COLOR_TEXT_SECONDARY)
 
             if (repo == null || !repo.isAuthenticated()) {
                 views.setTextViewText(R.id.widget_title, "PersonalTrack")
@@ -168,9 +172,29 @@ class TodayWidgetProvider : AppWidgetProvider() {
             val dateLabel = DateUtil.formatShortDate(today)
             val memberName = state.memberName(uid).ifBlank { "PersonalTrack" }
             val syncLabel = statusOverride ?: if (repo.isDirtyOffline()) "Pending sync" else "Cached"
+            val urgencySnap = UrgentNoticeManager.evaluateUrgency(state, uid)
+            val isWidgetUrgent = UrgentNoticeManager.isEnabled(context) &&
+                !UrgentNoticeManager.isPaused(context) &&
+                urgencySnap.shouldTurnWidgetUrgent
 
             views.setTextViewText(R.id.widget_title, "$memberName · Today")
-            views.setTextViewText(R.id.widget_subtitle, "$dateLabel · $syncLabel")
+            if (isWidgetUrgent && statusOverride.isNullOrBlank()) {
+                views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg_urgent)
+                views.setInt(R.id.widget_brand_icon, "setBackgroundResource", R.drawable.widget_brand_urgent_bg)
+                val urgentLabel = when {
+                    urgencySnap.overdueTasks.isNotEmpty() ->
+                        "${urgencySnap.overdueTasks.size} overdue · ${UrgentNoticeManager.formatCountdownShort(urgencySnap.midnightMs)}"
+                    urgencySnap.urgentHabits.isNotEmpty() ->
+                        "${urgencySnap.urgentHabits.size} habits left · ${UrgentNoticeManager.formatCountdownShort(urgencySnap.midnightMs)}"
+                    else ->
+                        "${urgencySnap.urgentCount} urgent · ${UrgentNoticeManager.formatCountdownShort(urgencySnap.midnightMs)}"
+                }
+                views.setTextViewText(R.id.widget_subtitle, urgentLabel)
+                views.setTextColor(R.id.widget_subtitle, COLOR_ROSE)
+            } else {
+                views.setTextViewText(R.id.widget_subtitle, "$dateLabel · $syncLabel")
+                views.setTextColor(R.id.widget_subtitle, COLOR_TEXT_SECONDARY)
+            }
 
             // Habit completion metrics
             val (doneHabits, totalHabits, pctHabits) = state.todayHabitStats(uid, today)

@@ -1,9 +1,9 @@
 {
-  "versionCode": 8,
-  "versionName": "3.2.0",
+  "versionCode": 11,
+  "versionName": "3.5.0",
   "downloadUrl": "/updates/PersonalTrack-latest.apk",
-  "sha256": "aca08295aff78e61112146fd852fb99a0976cde1d90c8d4d5f8b2727f6a2abe7",
+  "sha256": "1227730cfc773c31274d9aa5609218ff134b0ae5c9716d59c28c48476bc1aaaa",
   "mandatory": false,
-  "publishedAt": "2026-12-27T04:42:42.195Z",
-  "releaseNotes": "Daily Tasks widget completion celebration: multi-frame sparkle burst, emerald flash, progress sweep, strike-through transition, and ascending chime with haptic confirmation (plus all-clear chord when finishing the last task)."
+  "publishedAt": "2027-01-01T05:22:52.668Z",
+  "releaseNotes": "100x UI Overhaul inspired by Linear, Apple HIG, Opal, Structured & Notion Calendar: luminous Opal focus ring on full-screen urgent alarms & 2-min sprints, frameless 7-day calendar rail with Structured vertical timeline + live NOW indicator + Notion Calendar 7-day schedule board, Linear icon-first floating dock, matte obsidian urgent widgets with 3dp crimson bar, and Apple HIG grouped settings."
 }

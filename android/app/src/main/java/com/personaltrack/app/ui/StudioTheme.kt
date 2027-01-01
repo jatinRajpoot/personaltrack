@@ -3,11 +3,14 @@ package com.personaltrack.app.ui
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -687,6 +690,16 @@ class StudioIconView(context: Context, private val kind: String, tint: Int) : Vi
                 rect.set(cx - s * 0.15f, cy - s * 0.32f, cx + s * 0.15f, cy - s * 0.16f)
                 canvas.drawRoundRect(rect, s * 0.06f, s * 0.06f, paint)
             }
+            "calendar" -> {
+                rect.set(cx - s * 0.35f, cy - s * 0.24f, cx + s * 0.35f, cy + s * 0.34f)
+                canvas.drawRoundRect(rect, s * 0.12f, s * 0.12f, paint)
+                canvas.drawLine(cx - s * 0.35f, cy - s * 0.04f, cx + s * 0.35f, cy - s * 0.04f, paint)
+                canvas.drawLine(cx - s * 0.16f, cy - s * 0.34f, cx - s * 0.16f, cy - s * 0.18f, paint)
+                canvas.drawLine(cx + s * 0.16f, cy - s * 0.34f, cx + s * 0.16f, cy - s * 0.18f, paint)
+                canvas.drawCircle(cx - s * 0.14f, cy + s * 0.11f, s * 0.045f, fillPaint)
+                canvas.drawCircle(cx, cy + s * 0.11f, s * 0.045f, fillPaint)
+                canvas.drawCircle(cx + s * 0.14f, cy + s * 0.11f, s * 0.045f, fillPaint)
+            }
             "heart" -> {
                 path.moveTo(cx, cy + s * 0.32f)
                 path.cubicTo(
@@ -748,7 +761,162 @@ class StudioIconView(context: Context, private val kind: String, tint: Int) : Vi
                 canvas.drawLine(cx, cy - s * 0.28f, cx, cy + s * 0.28f, paint)
                 canvas.drawLine(cx - s * 0.28f, cy, cx + s * 0.28f, cy, paint)
             }
+            "play" -> {
+                path.moveTo(cx - s * 0.20f, cy - s * 0.28f)
+                path.lineTo(cx + s * 0.28f, cy)
+                path.lineTo(cx - s * 0.20f, cy + s * 0.28f)
+                path.close()
+                canvas.drawPath(path, fillPaint)
+            }
+            "check" -> {
+                path.moveTo(cx - s * 0.28f, cy + s * 0.02f)
+                path.lineTo(cx - s * 0.06f, cy + s * 0.24f)
+                path.lineTo(cx + s * 0.30f, cy - s * 0.20f)
+                canvas.drawPath(path, paint)
+            }
+            "clock" -> {
+                canvas.drawCircle(cx, cy, s * 0.34f, paint)
+                canvas.drawLine(cx, cy - s * 0.18f, cx, cy, paint)
+                canvas.drawLine(cx, cy, cx + s * 0.15f, cy + s * 0.10f, paint)
+            }
+            "chevron_left" -> {
+                path.moveTo(cx + s * 0.12f, cy - s * 0.26f)
+                path.lineTo(cx - s * 0.14f, cy)
+                path.lineTo(cx + s * 0.12f, cy + s * 0.26f)
+                canvas.drawPath(path, paint)
+            }
+            "chevron_right" -> {
+                path.moveTo(cx - s * 0.12f, cy - s * 0.26f)
+                path.lineTo(cx + s * 0.14f, cy)
+                path.lineTo(cx - s * 0.12f, cy + s * 0.26f)
+                canvas.drawPath(path, paint)
+            }
         }
+    }
+}
+
+/**
+ * Opal × Apple Clock inspired luminous countdown ring with delicate outer radial ticks,
+ * soft ambient arc glow, crisp tabular-numeral readout, and tracked uppercase caption.
+ */
+class UrgentRingView(context: Context) : View(context) {
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0x22FFFFFF
+        strokeWidth = context.dpF(1.2f)
+    }
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0x14FFFFFF
+        strokeWidth = context.dpF(7f)
+    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = context.dpF(11f)
+    }
+    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = context.dpF(7f)
+    }
+    private val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        color = Color.WHITE
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        fontFeatureSettings = "tnum"
+    }
+    private val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        color = 0x78FFFFFF
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        letterSpacing = 0.12f
+    }
+
+    private val rect = RectF()
+    private var progress: Float = 0.75f
+    private var primaryText: String = "02:00"
+    private var captionText: String = "REMAINING"
+    private var startColor: Int = 0xFFFF7A70.toInt()
+    private var endColor: Int = 0xFFFF453A.toInt()
+    private var bigDigits: Boolean = false
+
+    init {
+        setLayerType(LAYER_TYPE_SOFTWARE, null)
+    }
+
+    fun configure(
+        progressFraction: Float,
+        readout: String,
+        caption: String,
+        accentStart: Int,
+        accentEnd: Int,
+        largeReadout: Boolean = false
+    ) {
+        progress = progressFraction.coerceIn(0f, 1f)
+        primaryText = readout
+        captionText = caption.uppercase()
+        startColor = accentStart
+        endColor = accentEnd
+        bigDigits = largeReadout
+        glowPaint.color = (accentEnd and 0x00FFFFFF) or 0x55000000
+        glowPaint.maskFilter = BlurMaskFilter(context.dpF(9f), BlurMaskFilter.Blur.NORMAL)
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val half = minOf(width, height) / 2f
+        if (half <= 0f) return
+
+        // 48 subtle outer radial clock ticks (Opal signature detail)
+        val outerR = half - context.dpF(2f)
+        val innerTickR = outerR - context.dpF(4f)
+        for (i in 0 until 48) {
+            val rad = Math.toRadians(i * 7.5 - 90.0)
+            val cos = Math.cos(rad).toFloat()
+            val sin = Math.sin(rad).toFloat()
+            tickPaint.alpha = if (i % 4 == 0) 64 else 28
+            canvas.drawLine(
+                cx + cos * innerTickR,
+                cy + sin * innerTickR,
+                cx + cos * outerR,
+                cy + sin * outerR,
+                tickPaint
+            )
+        }
+
+        val ringR = half - context.dpF(18f)
+        rect.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+        canvas.drawArc(rect, 0f, 360f, false, trackPaint)
+
+        if (progress > 0.005f) {
+            arcPaint.shader = LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                startColor, endColor, Shader.TileMode.CLAMP
+            )
+            val sweep = 360f * progress
+            canvas.drawArc(rect, -90f, sweep, false, glowPaint)
+            canvas.drawArc(rect, -90f, sweep, false, arcPaint)
+        }
+
+        numPaint.textSize = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            if (bigDigits) 40f else 33f,
+            resources.displayMetrics
+        )
+        capPaint.textSize = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            10f,
+            resources.displayMetrics
+        )
+        val numY = cy - context.dpF(3f) - (numPaint.descent() + numPaint.ascent()) / 2f
+        canvas.drawText(primaryText, cx, numY, numPaint)
+        canvas.drawText(captionText, cx, cy + context.dpF(25f), capPaint)
     }
 }
 
